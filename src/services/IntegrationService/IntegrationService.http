@@ -1,0 +1,11 @@
+@IntegrationService_HostAddress = http://localhost:5109
+
+GET {{IntegrationService_HostAddress}}/openapi/v1.json
+Accept: application/json
+
+###
+
+GET {{IntegrationService_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

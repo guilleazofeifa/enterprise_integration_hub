@@ -1,0 +1,20 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/mocks/">
+    <Project Path="src/mocks/ErpMock/ErpMock.csproj" />
+  </Folder>
+  <Folder Name="/src/services/">
+    <Project Path="src/services/CustomerService/CustomerService.csproj" />
+    <Project Path="src/services/IntegrationService/IntegrationService.csproj" />
+    <Project Path="src/services/OrderService/OrderService.csproj" />
+    <Project Path="src/services/QueryService/QueryService.csproj" />
+  </Folder>
+  <Folder Name="/src/shared/">
+    <Project Path="src/shared/Hub.Common/Hub.Common.csproj" />
+    <Project Path="src/shared/Hub.Messaging/Hub.Messaging.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Hub.Common.Tests/Hub.Common.Tests.csproj" />
+    <Project Path="tests/Hub.Services.IntegrationTests/Hub.Services.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

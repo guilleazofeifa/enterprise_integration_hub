@@ -1,0 +1,11 @@
+@ErpMock_HostAddress = http://localhost:5049
+
+GET {{ErpMock_HostAddress}}/openapi/v1.json
+Accept: application/json
+
+###
+
+GET {{ErpMock_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

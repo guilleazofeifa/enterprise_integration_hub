@@ -1,0 +1,11 @@
+@QueryService_HostAddress = http://localhost:5039
+
+GET {{QueryService_HostAddress}}/openapi/v1.json
+Accept: application/json
+
+###
+
+GET {{QueryService_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
