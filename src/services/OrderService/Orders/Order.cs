@@ -18,6 +18,7 @@ public sealed record Order(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt)
 {
+    [JsonIgnore]
     public bool IsTerminal => Status is OrderStatus.Completed or OrderStatus.Failed;
 }
 

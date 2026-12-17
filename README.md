@@ -9,7 +9,7 @@ docker run -d --name cosmos-emulator -p 8081:8081 -p 10250-10255:10250-10255 mcr
 dotnet run --project src/services/OrderService --launch-profile https
 ```
 
-The database and container are created on first use. Real environments set `Cosmos:ConnectionString` from Key Vault.
+The vnext emulator serves plain HTTP on port 8081 (no certificate setup needed). The database and container are created on first use. Real environments set `Cosmos:ConnectionString` from Key Vault.
 
 ## Access control
 
