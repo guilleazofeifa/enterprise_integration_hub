@@ -10,3 +10,10 @@ dotnet run --project src/services/OrderService --launch-profile https
 ```
 
 The database and container are created on first use. Real environments set `Cosmos:ConnectionString` from Key Vault.
+
+## Access control
+
+The API requires a scope **and** an Entra app role (see `Hub.Common.Security.RolePolicy`):
+Administrator and Operator can read and write, Viewer is read-only, Auditor has no order or customer access.
+Users without an assigned role cannot get a token. Assign roles in Entra ID > Enterprise applications > EIH API > Users and groups
+(`infra/entra/setup-entra.ps1` assigns the Administrator role to whoever runs it).

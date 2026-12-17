@@ -28,7 +28,8 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 app.MapGet("/whoami", (ClaimsPrincipal user) => Results.Ok(new
 {
     subject = user.FindFirst("sub")?.Value,
-    scopes = user.FindAll("scp").Select(claim => claim.Value)
+    scopes = user.FindAll("scp").Select(claim => claim.Value),
+    roles = user.FindAll("roles").Select(claim => claim.Value)
 })).RequireAuthorization("orders.read");
 
 app.MapOrderEndpoints();

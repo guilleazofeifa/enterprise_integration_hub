@@ -289,6 +289,15 @@ Viewer
 Auditor
 ```
 
+Un request necesita el scope **y** uno de los roles permitidos (los scopes de lectura los consienten los propios usuarios, por lo que por sí solos no otorgan acceso). Sin rol asignado, Entra no emite token (`appRoleAssignmentRequired`).
+
+| Scope | Roles permitidos |
+|---|---|
+| `orders.read`, `customers.read` | Administrator, Operator, Viewer |
+| `orders.write`, `customers.write` | Administrator, Operator |
+
+Auditor no accede a órdenes ni clientes (solo logs de auditoría, sprint posterior). Los scopes de escritura requieren admin consent.
+
 ---
 
 ## Secret Management

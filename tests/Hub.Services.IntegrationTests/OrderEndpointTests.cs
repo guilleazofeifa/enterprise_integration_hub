@@ -148,6 +148,35 @@ public sealed class OrderEndpointTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("Viewer")]
+    [InlineData("Auditor")]
+    [InlineData(null)]
+    public async Task CreateIsForbiddenWithoutAWriterRole(string? role)
+    {
+        var response = await SendAsync(HttpMethod.Post, "/orders", "orders.write", new { customerId = "CUS-001", amount = 10 }, role);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AdministratorCanWrite()
+    {
+        var response = await SendAsync(HttpMethod.Post, "/orders", "orders.write", new { customerId = "CUS-001", amount = 10 }, "Administrator");
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ViewerCannotUpdateButCanRead()
+    {
+        var created = await CreateAsync("CUS-001", 10);
+
+        var update = await SendAsync(HttpMethod.Put, $"/orders/{created.Id}", "orders.write", new { customerId = "CUS-001", status = "Completed" }, "Viewer");
+        Assert.Equal(HttpStatusCode.Forbidden, update.StatusCode);
+
+        var read = await SendAsync(HttpMethod.Get, $"/orders/{created.Id}?customerId=CUS-001", "orders.read", roles: "Viewer");
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+    }
+
     private async Task<Order> CreateAsync(string customerId, decimal amount)
     {
         var response = await SendAsync(HttpMethod.Post, "/orders", "orders.write", new { customerId, amount });
@@ -155,11 +184,11 @@ public sealed class OrderEndpointTests : IDisposable
         return (await response.Content.ReadFromJsonAsync<Order>())!;
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string uri, string scope, object? body = null)
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string uri, string scope, object? body = null, string? roles = "Operator")
     {
         using var client = _factory.CreateClient();
         using var request = new HttpRequestMessage(method, new Uri(uri, UriKind.Relative));
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(scope));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(scope, roles));
         if (body is not null)
         {
             request.Content = JsonContent.Create(body);
@@ -168,13 +197,24 @@ public sealed class OrderEndpointTests : IDisposable
         return await client.SendAsync(request);
     }
 
-    private static string CreateToken(string scope) =>
+    private static List<Claim> BuildClaims(string scope, string? roles)
+    {
+        var claims = new List<Claim> { new("sub", "user-1"), new("scp", scope) };
+        if (roles is not null)
+        {
+            claims.Add(new Claim("roles", roles));
+        }
+
+        return claims;
+    }
+
+    private static string CreateToken(string scope, string? roles) =>
         new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = Issuer,
             Audience = Audience,
             Expires = DateTime.UtcNow.AddMinutes(5),
-            Subject = new ClaimsIdentity([new Claim("sub", "user-1"), new Claim("scp", scope)]),
+            Subject = new ClaimsIdentity(BuildClaims(scope, roles)),
             SigningCredentials = new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256),
         });
 

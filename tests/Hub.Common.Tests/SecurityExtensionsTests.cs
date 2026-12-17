@@ -1,5 +1,6 @@
 using Hub.Common.Security;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -44,6 +45,18 @@ public class SecurityExtensionsTests
             var policy = await policies.GetPolicyAsync(scope);
             Assert.NotNull(policy);
             Assert.Contains(policy.Requirements, r => r is ScopeRequirement s && s.Scope == scope);
+            Assert.Contains(policy.Requirements, r => r is RolesAuthorizationRequirement);
         }
+    }
+
+    [Theory]
+    [InlineData(Scopes.OrdersWrite, new[] { "Administrator", "Operator" })]
+    [InlineData(Scopes.CustomersWrite, new[] { "Administrator", "Operator" })]
+    [InlineData(Scopes.OrdersRead, new[] { "Administrator", "Operator", "Viewer" })]
+    [InlineData(Scopes.CustomersRead, new[] { "Administrator", "Operator", "Viewer" })]
+    public void RolePolicyMatchesTheRoleMatrix(string scope, string[] expected)
+    {
+        Assert.Equal(expected.OrderBy(r => r), RolePolicy.AllowedRoles(scope).OrderBy(r => r));
+        Assert.DoesNotContain(AppRoles.Auditor, RolePolicy.AllowedRoles(scope));
     }
 }
