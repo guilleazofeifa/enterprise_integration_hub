@@ -43,7 +43,7 @@ export function msalGuardConfigFactory(): MsalGuardConfiguration {
 export function msalInterceptorConfigFactory(): MsalInterceptorConfiguration {
   return {
     interactionType: InteractionType.Redirect,
-    protectedResourceMap: new Map([[authConfig.apiBase, authConfig.scopes]]),
+    protectedResourceMap: new Map([[`${authConfig.apiBase}/*`, authConfig.scopes]]),
   };
 }
 
