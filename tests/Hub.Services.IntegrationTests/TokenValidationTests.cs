@@ -53,13 +53,45 @@ public class TokenValidationTests
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
-    private static string CreateToken(string scope, string audience = Audience, SecurityKey? key = null) =>
+    [Fact]
+    public async Task OrderServiceForbidsTokenWithScopeButNoRole()
+    {
+        using var response = await GetWhoamiAsync(CreateToken("orders.read", roles: null));
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task OrderServiceForbidsAuditorFromReadingOrders()
+    {
+        using var response = await GetWhoamiAsync(CreateToken("orders.read", roles: "Auditor"));
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task OrderServiceAcceptsViewerWithReadScope()
+    {
+        using var response = await GetWhoamiAsync(CreateToken("orders.read", roles: "Viewer"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private static List<Claim> BuildClaims(string scope, string? roles)
+    {
+        var claims = new List<Claim> { new("sub", "user-1"), new("scp", scope) };
+        if (roles is not null)
+        {
+            claims.AddRange(roles.Split(' ').Select(role => new Claim("roles", role)));
+        }
+
+        return claims;
+    }
+
+    private static string CreateToken(string scope, string audience = Audience, SecurityKey? key = null, string? roles = "Operator") =>
         new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = Issuer,
             Audience = audience,
             Expires = DateTime.UtcNow.AddMinutes(5),
-            Subject = new ClaimsIdentity([new Claim("sub", "user-1"), new Claim("scp", scope)]),
+            Subject = new ClaimsIdentity(BuildClaims(scope, roles)),
             SigningCredentials = new SigningCredentials(key ?? SigningKey, SecurityAlgorithms.HmacSha256),
         });
 
