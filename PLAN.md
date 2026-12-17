@@ -4,7 +4,7 @@
 
 ## 1. Executive Summary
 
-Enterprise Integration Hub es una plataforma de integración empresarial diseñada para demostrar capacidades avanzadas de arquitectura sobre Microsoft Azure utilizando .NET 11, Angular, Azure Service Fabric y patrones modernos de integración empresarial.
+Enterprise Integration Hub es una plataforma de integración empresarial diseñada para demostrar capacidades avanzadas de arquitectura sobre Microsoft Azure utilizando .NET 11, Angular, Azure Kubernetes Service (AKS) y patrones modernos de integración empresarial.
 
 El objetivo principal es construir una solución defendible en entrevistas técnicas para posiciones de:
 
@@ -142,7 +142,12 @@ Todo proceso debe ser observable.
 
 ## Plataforma de Servicios
 
-- Azure Service Fabric
+- Azure Kubernetes Service (AKS)
+- Azure Container Registry (ACR)
+- Helm
+- Microsoft Entra Workload ID
+
+Ver ADR-002.
 
 ## Mensajería
 
@@ -191,11 +196,13 @@ Microsoft Entra ID
     |
 Azure API Management
     |
+AKS Ingress (application routing / NGINX)
+    |
 --------------------------------------------------
 |                |                              |
 Order Service    Customer Service       Query Service
                        |
-                Azure Service Fabric
+          Azure Kubernetes Service (AKS)
                        |
                 Azure Service Bus
                        |
@@ -304,6 +311,8 @@ Certificates
 API Secrets
 ```
 
+Los pods de AKS acceden a Key Vault, Cosmos DB y Service Bus mediante Microsoft Entra Workload ID y el Secrets Store CSI Driver; ningún secreto se almacena en manifiestos ni imágenes.
+
 ---
 
 # 8. API Management
@@ -334,7 +343,7 @@ Correlation ID Injection
 
 # 9. Microservicios
 
-Todos los servicios se despliegan como Stateless Services sobre Azure Service Fabric.
+Todos los servicios se despliegan como contenedores sobre Azure Kubernetes Service (AKS): cada uno con su Deployment, Service y HorizontalPodAutoscaler, expuesto mediante el Ingress Controller y publicado a través de Azure API Management. Los health probes usan `/health/live` (liveness) y `/health/ready` (readiness).
 
 ---
 
@@ -956,6 +965,8 @@ Central Monitoring
 Alert Rules
 
 Log Aggregation
+
+Container Insights (AKS)
 ```
 
 ---
@@ -1002,6 +1013,8 @@ Inventory Response Time
 
 ## Repositories
 
+> Reemplazado por un monorepo (ver ADR-001). Se conserva la lista como referencia de componentes.
+
 ```text
 frontend-angular
 
@@ -1034,6 +1047,10 @@ Static Analysis
 Security Scan
 
 Package Build
+
+Docker Image Build
+
+Push to Azure Container Registry
 ```
 
 ---
@@ -1049,6 +1066,8 @@ STAGING
 
 PRODUCTION
 ```
+
+Cada entorno se despliega con `helm upgrade --install` sobre AKS.
 
 ---
 
@@ -1086,7 +1105,11 @@ PRODUCTION
 
 ## Sprint 5
 
-- Service Fabric Setup
+- AKS + ACR provisioning (Bicep en `infra/aks/`)
+- Dockerfiles de los servicios
+- Helm charts en `infra/helm/`
+- Workload Identity + Key Vault CSI Driver
+- Ingress + backend de APIM
 
 ---
 
@@ -1167,7 +1190,7 @@ PRODUCTION
 
 ✅ Secretos gestionados con Key Vault
 
-✅ Microservicios desplegados en Service Fabric
+✅ Microservicios desplegados en AKS
 
 ✅ Cosmos DB operativo
 
