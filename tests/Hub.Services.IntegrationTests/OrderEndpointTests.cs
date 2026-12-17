@@ -1,0 +1,208 @@
+extern alias OrderSvc;
+
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
+using OrderSvc::OrderService.Orders;
+using Xunit;
+
+namespace Hub.Services.IntegrationTests;
+
+public sealed class OrderEndpointTests : IDisposable
+{
+    private const string Issuer = "https://test-issuer.example";
+    private const string Audience = "8ea7d8b2-a2f9-45ac-b57a-aa66171a2b95";
+
+    private static readonly SymmetricSecurityKey SigningKey =
+        new(Encoding.UTF8.GetBytes("integration-test-signing-key-0123456789"));
+
+    private readonly InMemoryOrderRepository _repository = new();
+    private readonly WebApplicationFactory<OrderSvc::Program> _factory;
+
+    public OrderEndpointTests()
+    {
+        _factory = new WebApplicationFactory<OrderSvc::Program>().WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IOrderRepository>();
+                services.AddSingleton<IOrderRepository>(_repository);
+                services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+                {
+                    var configuration = new OpenIdConnectConfiguration { Issuer = Issuer };
+                    configuration.SigningKeys.Add(SigningKey);
+                    options.ConfigurationManager =
+                        new StaticConfigurationManager<OpenIdConnectConfiguration>(configuration);
+                });
+            }));
+    }
+
+    public void Dispose() => _factory.Dispose();
+
+    [Fact]
+    public async Task CreateReturnsPendingOrder()
+    {
+        var response = await SendAsync(HttpMethod.Post, "/orders", "orders.write", new { customerId = "CUS-001", amount = 100 });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var order = await response.Content.ReadFromJsonAsync<Order>();
+        Assert.NotNull(order);
+        Assert.StartsWith("ORD-", order.Id, StringComparison.Ordinal);
+        Assert.Equal("CUS-001", order.CustomerId);
+        Assert.Equal(OrderStatus.Pending, order.Status);
+        Assert.Equal(100m, order.Amount);
+    }
+
+    [Theory]
+    [InlineData(null, 100)]
+    [InlineData("CUS-001", 0)]
+    [InlineData("CUS-001", -5)]
+    public async Task CreateRejectsInvalidInput(string? customerId, decimal amount)
+    {
+        var response = await SendAsync(HttpMethod.Post, "/orders", "orders.write", new { customerId, amount });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CreateRequiresWriteScope()
+    {
+        var response = await SendAsync(HttpMethod.Post, "/orders", "orders.read", new { customerId = "CUS-001", amount = 10 });
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task GetReturnsOrderAndNotFoundForOtherCustomer()
+    {
+        var created = await CreateAsync("CUS-001", 50);
+
+        var found = await SendAsync(HttpMethod.Get, $"/orders/{created.Id}?customerId=CUS-001", "orders.read");
+        Assert.Equal(HttpStatusCode.OK, found.StatusCode);
+
+        var wrongPartition = await SendAsync(HttpMethod.Get, $"/orders/{created.Id}?customerId=CUS-999", "orders.read");
+        Assert.Equal(HttpStatusCode.NotFound, wrongPartition.StatusCode);
+    }
+
+    [Fact]
+    public async Task GetWithoutCustomerIdIsBadRequest()
+    {
+        var response = await SendAsync(HttpMethod.Get, "/orders/ORD-1", "orders.read");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ListReturnsOnlyTheCustomersOrders()
+    {
+        await CreateAsync("CUS-001", 10);
+        await CreateAsync("CUS-001", 20);
+        await CreateAsync("CUS-002", 30);
+
+        var response = await SendAsync(HttpMethod.Get, "/orders?customerId=CUS-001", "orders.read");
+
+        var orders = await response.Content.ReadFromJsonAsync<List<Order>>();
+        Assert.NotNull(orders);
+        Assert.Equal(2, orders.Count);
+        Assert.All(orders, o => Assert.Equal("CUS-001", o.CustomerId));
+    }
+
+    [Fact]
+    public async Task UpdateChangesStatusAndAmount()
+    {
+        var created = await CreateAsync("CUS-001", 10);
+
+        var response = await SendAsync(HttpMethod.Put, $"/orders/{created.Id}", "orders.write",
+            new { customerId = "CUS-001", status = "Completed", amount = 15 });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var updated = await response.Content.ReadFromJsonAsync<Order>();
+        Assert.NotNull(updated);
+        Assert.Equal(OrderStatus.Completed, updated.Status);
+        Assert.Equal(15m, updated.Amount);
+    }
+
+    [Fact]
+    public async Task UpdateOfFinishedOrderIsConflict()
+    {
+        var created = await CreateAsync("CUS-001", 10);
+        await SendAsync(HttpMethod.Put, $"/orders/{created.Id}", "orders.write", new { customerId = "CUS-001", status = "Failed" });
+
+        var response = await SendAsync(HttpMethod.Put, $"/orders/{created.Id}", "orders.write", new { customerId = "CUS-001", amount = 99 });
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task UpdateOfMissingOrderIsNotFound()
+    {
+        var response = await SendAsync(HttpMethod.Put, "/orders/ORD-NOPE", "orders.write", new { customerId = "CUS-001", status = "Failed" });
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    private async Task<Order> CreateAsync(string customerId, decimal amount)
+    {
+        var response = await SendAsync(HttpMethod.Post, "/orders", "orders.write", new { customerId, amount });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<Order>())!;
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string uri, string scope, object? body = null)
+    {
+        using var client = _factory.CreateClient();
+        using var request = new HttpRequestMessage(method, new Uri(uri, UriKind.Relative));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(scope));
+        if (body is not null)
+        {
+            request.Content = JsonContent.Create(body);
+        }
+
+        return await client.SendAsync(request);
+    }
+
+    private static string CreateToken(string scope) =>
+        new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = Issuer,
+            Audience = Audience,
+            Expires = DateTime.UtcNow.AddMinutes(5),
+            Subject = new ClaimsIdentity([new Claim("sub", "user-1"), new Claim("scp", scope)]),
+            SigningCredentials = new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256),
+        });
+
+    private sealed class InMemoryOrderRepository : IOrderRepository
+    {
+        private readonly ConcurrentDictionary<(string CustomerId, string Id), Order> _orders = new();
+
+        public Task<Order> CreateAsync(Order order, CancellationToken ct)
+        {
+            _orders[(order.CustomerId, order.Id)] = order;
+            return Task.FromResult(order);
+        }
+
+        public Task<Order?> GetAsync(string customerId, string id, CancellationToken ct) =>
+            Task.FromResult(_orders.GetValueOrDefault((customerId, id)));
+
+        public Task<IReadOnlyList<Order>> ListByCustomerAsync(string customerId, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<Order>>(_orders.Values.Where(o => o.CustomerId == customerId).ToList());
+
+        public Task<Order?> ReplaceAsync(Order order, CancellationToken ct)
+        {
+            if (!_orders.ContainsKey((order.CustomerId, order.Id)))
+            {
+                return Task.FromResult<Order?>(null);
+            }
+
+            _orders[(order.CustomerId, order.Id)] = order;
+            return Task.FromResult<Order?>(order);
+        }
+    }
+}
