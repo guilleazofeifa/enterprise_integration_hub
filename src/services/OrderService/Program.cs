@@ -4,8 +4,17 @@ using Hub.Common.Security;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddHubSecurity(builder.Configuration);
+builder.Services.AddCors(o => o.AddPolicy("dev-spa", p => p
+    .WithOrigins("http://localhost:4200")
+    .AllowAnyHeader()
+    .AllowAnyMethod()));
 
 var app = builder.Build();
+
+if (app.Environment.IsDevelopment())
+{
+    app.UseCors("dev-spa");
+}
 
 app.UseAuthentication();
 app.UseAuthorization();

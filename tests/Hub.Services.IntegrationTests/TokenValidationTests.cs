@@ -19,7 +19,7 @@ namespace Hub.Services.IntegrationTests;
 public class TokenValidationTests
 {
     private const string Issuer = "https://test-issuer.example";
-    private const string Audience = "api://enterprise-integration-hub";
+    private const string Audience = "8ea7d8b2-a2f9-45ac-b57a-aa66171a2b95";
 
     private static readonly SymmetricSecurityKey SigningKey =
         new(Encoding.UTF8.GetBytes("integration-test-signing-key-0123456789"));
