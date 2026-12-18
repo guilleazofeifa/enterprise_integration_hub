@@ -1,0 +1,222 @@
+{
+  "uid": "hub-messaging",
+  "title": "Hub - Messaging",
+  "description": "Queue depth, retry count and dead-letter count (PLAN.md section 19).",
+  "tags": [
+    "hub"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Azure Monitor",
+        "type": "datasource",
+        "query": "grafana-azure-monitor-datasource",
+        "current": {}
+      },
+      {
+        "name": "workspace",
+        "label": "Log Analytics workspace (resource id)",
+        "type": "textbox",
+        "query": "",
+        "description": "Bicep deploys it as law-<prefix>-<env>; paste its resource id"
+      },
+      {
+        "name": "servicebus",
+        "label": "Service Bus namespace (resource id)",
+        "type": "textbox",
+        "query": ""
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 6,
+      "title": "Queue depth (active messages)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-azure-monitor-datasource",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "Azure Monitor",
+          "azureMonitor": {
+            "resources": [
+              {
+                "resourceUri": "$servicebus"
+              }
+            ],
+            "metricNamespace": "Microsoft.ServiceBus/namespaces",
+            "metricName": "ActiveMessages",
+            "aggregation": "Maximum",
+            "timeGrain": "auto",
+            "dimensionFilters": [
+              {
+                "dimension": "EntityName",
+                "operator": "eq",
+                "filters": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Dead-letter count",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-azure-monitor-datasource",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "Azure Monitor",
+          "azureMonitor": {
+            "resources": [
+              {
+                "resourceUri": "$servicebus"
+              }
+            ],
+            "metricNamespace": "Microsoft.ServiceBus/namespaces",
+            "metricName": "DeadletteredMessages",
+            "aggregation": "Maximum",
+            "timeGrain": "auto",
+            "dimensionFilters": [
+              {
+                "dimension": "EntityName",
+                "operator": "eq",
+                "filters": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Retries (messages handled with outcome \"retried\")",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-azure-monitor-datasource",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "Azure Log Analytics",
+          "azureLogAnalytics": {
+            "query": "AppMetrics | where Name == \"hub.integration.messages\" | extend outcome = tostring(Properties[\"outcome\"]) | where outcome == \"retried\" | summarize Retries = sum(Sum) by bin(TimeGenerated, 5m) | order by TimeGenerated asc",
+            "resources": [
+              "$workspace"
+            ],
+            "resultFormat": "time_series"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Messages by outcome",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-azure-monitor-datasource",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "Azure Log Analytics",
+          "azureLogAnalytics": {
+            "query": "AppMetrics | where Name == \"hub.integration.messages\" | extend outcome = tostring(Properties[\"outcome\"]) | summarize Messages = sum(Sum) by bin(TimeGenerated, 5m), outcome | order by TimeGenerated asc",
+            "resources": [
+              "$workspace"
+            ],
+            "resultFormat": "time_series"
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Handling time per message (average ms, by event type)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-azure-monitor-datasource",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "Azure Log Analytics",
+          "azureLogAnalytics": {
+            "query": "AppMetrics | where Name == \"hub.integration.message.duration\" | extend eventType = tostring(Properties[\"event_type\"]) | summarize AvgMs = sum(Sum) / sum(ItemCount) by bin(TimeGenerated, 5m), eventType | order by TimeGenerated asc",
+            "resources": [
+              "$workspace"
+            ],
+            "resultFormat": "time_series"
+          }
+        }
+      ]
+    }
+  ]
+}

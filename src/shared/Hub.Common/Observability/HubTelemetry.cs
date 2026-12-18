@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Net.Http;
 
 namespace Hub.Common.Observability;
 
@@ -19,4 +20,18 @@ public static class HubTelemetry
 
     /// <summary>Tag carrying <c>X-Correlation-Id</c> on spans, so a support ticket's id finds the trace.</summary>
     public const string CorrelationTag = "hub.correlation_id";
+
+    /// <summary>Tag naming the backend system an outgoing call goes to (<c>erp</c>, later <c>crm</c>, <c>inventory</c>): dashboards and alerts filter on it, not on host names.</summary>
+    public const string BackendTag = "hub.backend";
+
+    /// <summary>Set on an <see cref="HttpRequestMessage"/> by the client that sends it; copied onto the call's span by <see cref="EnrichHttpClientSpan"/>.</summary>
+    public static readonly HttpRequestOptionsKey<string> BackendOption = new(BackendTag);
+
+    public static void EnrichHttpClientSpan(Activity activity, HttpRequestMessage request)
+    {
+        if (request.Options.TryGetValue(BackendOption, out var backend))
+        {
+            activity.SetTag(BackendTag, backend);
+        }
+    }
 }
