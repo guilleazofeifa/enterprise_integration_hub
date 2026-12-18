@@ -3,6 +3,8 @@ using ErpMock.Erp;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddSingleton<ErpStore>();
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton(sp => sp.GetRequiredService<IConfiguration>().GetSection(CallbackSettings.SectionName).Get<CallbackSettings>() ?? new CallbackSettings());
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(sp =>
 {
@@ -23,6 +25,7 @@ app.MapGet("/health/live", () => Results.Ok(new { status = "ok" }));
 app.MapGet("/health/ready", () => Results.Ok(new { status = "ok" }));
 
 app.MapErpEndpoints();
+app.MapErpCallbackEndpoints();
 
 app.Run();
 
