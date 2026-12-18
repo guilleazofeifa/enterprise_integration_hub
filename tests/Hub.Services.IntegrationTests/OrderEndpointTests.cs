@@ -8,6 +8,7 @@ using System.Security.Claims;
 using System.Text;
 using Hub.Messaging;
 using Hub.Messaging.Contracts;
+using Hub.Messaging.Outbox;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -30,12 +31,13 @@ public sealed class OrderEndpointTests : IDisposable
     private static readonly SymmetricSecurityKey SigningKey =
         new(Encoding.UTF8.GetBytes("integration-test-signing-key-0123456789"));
 
-    private readonly InMemoryOrderRepository _repository = new();
+    private readonly InMemoryOrderRepository _repository;
     private readonly RecordingEventPublisher _events = new();
     private readonly WebApplicationFactory<OrderSvc::Program> _factory;
 
     public OrderEndpointTests()
     {
+        _repository = new InMemoryOrderRepository(_events);
         _factory = new WebApplicationFactory<OrderSvc::Program>().WithWebHostBuilder(builder =>
             builder.ConfigureTestServices(services =>
             {
@@ -147,6 +149,19 @@ public sealed class OrderEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task ConcurrentUpdateIsConflictAndPublishesNothing()
+    {
+        var created = await CreateAsync("CUS-001", 10);
+        var before = _events.Events.Count;
+        _repository.ConflictOnReplace = true;
+
+        var response = await SendAsync(HttpMethod.Put, $"/orders/{created.Id}", "orders.write", new { customerId = "CUS-001", amount = 99 });
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(before, _events.Events.Count);
+    }
+
+    [Fact]
     public async Task UpdateOfMissingOrderIsNotFound()
     {
         var response = await SendAsync(HttpMethod.Put, "/orders/ORD-NOPE", "orders.write", new { customerId = "CUS-001", status = "Failed" });
@@ -190,7 +205,7 @@ public sealed class OrderEndpointTests : IDisposable
         var published = Assert.Single(_events.Events);
         Assert.Equal(Topics.Orders, published.Destination);
         Assert.Equal(EventTypes.OrderCreated, published.EventType);
-        var payload = Assert.IsType<OrderEvent>(published.Payload);
+        var payload = RecordingEventPublisher.As<OrderEvent>(published.Payload);
         Assert.Equal(order.Id, payload.OrderId);
         Assert.Equal("CUS-001", payload.CustomerId);
         Assert.Equal("Pending", payload.Status);
@@ -295,13 +310,26 @@ public sealed class OrderEndpointTests : IDisposable
             SigningCredentials = new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256),
         });
 
-    private sealed class InMemoryOrderRepository : IOrderRepository
+    private sealed class InMemoryOrderRepository(RecordingEventPublisher relay) : IOrderRepository
     {
         private readonly ConcurrentDictionary<(string CustomerId, string Id), Order> _orders = new();
 
-        public Task<Order> CreateAsync(Order order, CancellationToken ct)
+        /// <summary>Simulates another writer changing the order between the endpoint's read and write.</summary>
+        public bool ConflictOnReplace { get; set; }
+
+        // The real relay publishes after the write commits; here it happens immediately.
+        private void RelayAll(IReadOnlyList<OutboxEvent> events)
+        {
+            foreach (var e in events)
+            {
+                relay.PublishStoredAsync(e, CancellationToken.None).GetAwaiter().GetResult();
+            }
+        }
+
+        public Task<Order> CreateAsync(Order order, IReadOnlyList<OutboxEvent> events, CancellationToken ct)
         {
             _orders[(order.CustomerId, order.Id)] = order;
+            RelayAll(events);
             return Task.FromResult(order);
         }
 
@@ -311,14 +339,20 @@ public sealed class OrderEndpointTests : IDisposable
         public Task<IReadOnlyList<Order>> ListByCustomerAsync(string customerId, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<Order>>(_orders.Values.Where(o => o.CustomerId == customerId).ToList());
 
-        public Task<Order?> ReplaceAsync(Order order, CancellationToken ct)
+        public Task<Order?> ReplaceAsync(Order order, IReadOnlyList<OutboxEvent> events, CancellationToken ct)
         {
+            if (ConflictOnReplace)
+            {
+                throw new VersionConflictException();
+            }
+
             if (!_orders.ContainsKey((order.CustomerId, order.Id)))
             {
                 return Task.FromResult<Order?>(null);
             }
 
             _orders[(order.CustomerId, order.Id)] = order;
+            RelayAll(events);
             return Task.FromResult<Order?>(order);
         }
     }

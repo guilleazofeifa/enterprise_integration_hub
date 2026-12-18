@@ -58,5 +58,8 @@ internal sealed class LazyServiceBusPublisher(Func<ServiceBusEventPublisher> fac
     public Task PublishAsync<T>(string destination, string eventType, T payload, CancellationToken ct) =>
         _inner.Value.PublishAsync(destination, eventType, payload, ct);
 
+    public Task PublishStoredAsync(Hub.Messaging.Outbox.OutboxEvent outboxEvent, CancellationToken ct) =>
+        _inner.Value.PublishStoredAsync(outboxEvent, ct);
+
     public ValueTask DisposeAsync() => _inner.IsValueCreated ? _inner.Value.DisposeAsync() : ValueTask.CompletedTask;
 }

@@ -55,11 +55,12 @@ var serviceBusDataReceiverRole = '4f6d3b9b-027b-4f4b-9227-6f0f6c4b3b6d'
 
 // PLAN.md section 10.
 var cosmosContainers = [
-  { name: 'Orders', partitionKey: '/customerId' }
-  { name: 'Customers', partitionKey: '/id' }
-  { name: 'AuditLogs', partitionKey: '/serviceName' }
-  { name: 'OutboxMessages', partitionKey: '/type' }
-  { name: 'ProcessedMessages', partitionKey: '/messageId' }
+  { name: 'Orders', partitionKey: '/customerId', ttlEnabled: false }
+  { name: 'Customers', partitionKey: '/id', ttlEnabled: false }
+  { name: 'AuditLogs', partitionKey: '/serviceName', ttlEnabled: false }
+  // Sprint 9 deviation from PLAN.md: there is no OutboxMessages container. Pending events live inside the
+  // entity's own document so they commit atomically with it (ADR-005).
+  { name: 'ProcessedMessages', partitionKey: '/messageId', ttlEnabled: true }
 ]
 
 // One identity per service (least privilege). Service account name == Helm release name.
@@ -76,6 +77,7 @@ var cosmosGrants = [
   { service: 'order-service', role: cosmosDataContributorRole, scope: '/dbs/${cosmosDatabase}/colls/Orders' }
   { service: 'customer-service', role: cosmosDataContributorRole, scope: '/dbs/${cosmosDatabase}/colls/Customers' }
   { service: 'query-service', role: cosmosDataReaderRole, scope: '/dbs/${cosmosDatabase}' }
+  { service: 'integration-service', role: cosmosDataContributorRole, scope: '/dbs/${cosmosDatabase}/colls/ProcessedMessages' }
 ]
 
 // Services that read secrets (ERP/CRM credentials) from Key Vault.
@@ -228,6 +230,8 @@ resource cosmosContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
           paths: [container.partitionKey]
           kind: 'Hash'
         }
+        // -1 = items expire only when they carry their own ttl (ProcessedMessages entries, 15 days).
+        defaultTtl: container.ttlEnabled ? -1 : null
       }
     }
   }

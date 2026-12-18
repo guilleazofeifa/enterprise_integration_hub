@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Mail;
 using Hub.Common.Security;
+using Hub.Common;
 using Hub.Messaging;
+using Hub.Messaging.Outbox;
 using Hub.Messaging.Contracts;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Azure.Cosmos;
@@ -23,7 +25,7 @@ public static class CustomerEndpoints
     }
 
     private static async Task<IResult> CreateAsync(
-        CreateCustomerRequest request, ICustomerRepository repository, IEventPublisher events, ILoggerFactory loggerFactory, CancellationToken ct)
+        CreateCustomerRequest request, ICustomerRepository repository, ICorrelationAccessor correlation, CancellationToken ct)
     {
         var errors = Validate(request.Name, request.Email, required: true);
         if (errors.Count > 0)
@@ -42,14 +44,14 @@ public static class CustomerEndpoints
         Customer created;
         try
         {
-            created = await repository.CreateAsync(customer, ct);
+            // The event is stored in the same document write as the customer: both commit or neither does.
+            created = await repository.CreateAsync(customer, [OutboxEvent.Create(Topics.Customers, EventTypes.CustomerCreated, correlation.Current, ToEvent(customer), now)], ct);
         }
         catch (CosmosException e) when (e.StatusCode == HttpStatusCode.Conflict)
         {
             return Results.Conflict(new { error = "A customer with this id already exists; retry." });
         }
 
-        await events.TryPublishAsync(loggerFactory.CreateLogger("Customers"), Topics.Customers, EventTypes.CustomerCreated, ToEvent(created), ct);
         return Results.Created($"/customers/{created.Id}", created);
     }
 
@@ -64,7 +66,7 @@ public static class CustomerEndpoints
 
     private static async Task<IResult> UpdateAsync(
         string id, UpdateCustomerRequest request, [FromHeader(Name = "If-Match")] string? ifMatch,
-        ICustomerRepository repository, IEventPublisher events, ILoggerFactory loggerFactory, CancellationToken ct)
+        ICustomerRepository repository, ICorrelationAccessor correlation, CancellationToken ct)
     {
         var errors = Validate(request.Name, request.Email, required: false);
         if (errors.Count > 0)
@@ -90,9 +92,12 @@ public static class CustomerEndpoints
         Customer? stored;
         try
         {
-            stored = await repository.ReplaceAsync(updated, ct);
+            stored = await repository.ReplaceAsync(
+                updated,
+                [OutboxEvent.Create(Topics.Customers, EventTypes.CustomerUpdated, correlation.Current, ToEvent(updated), updated.UpdatedAt)],
+                ct);
         }
-        catch (CosmosException e) when (e.StatusCode == HttpStatusCode.PreconditionFailed)
+        catch (VersionConflictException)
         {
             return Results.StatusCode(StatusCodes.Status412PreconditionFailed);
         }
@@ -102,7 +107,6 @@ public static class CustomerEndpoints
             return Results.NotFound();
         }
 
-        await events.TryPublishAsync(loggerFactory.CreateLogger("Customers"), Topics.Customers, EventTypes.CustomerUpdated, ToEvent(stored), ct);
         return Results.Ok(stored);
     }
 

@@ -9,6 +9,7 @@ using System.Text;
 using CustomerSvc::CustomerService.Customers;
 using Hub.Messaging;
 using Hub.Messaging.Contracts;
+using Hub.Messaging.Outbox;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -31,12 +32,13 @@ public sealed class CustomerEndpointTests : IDisposable
     private static readonly SymmetricSecurityKey SigningKey =
         new(Encoding.UTF8.GetBytes("integration-test-signing-key-0123456789"));
 
-    private readonly InMemoryCustomerRepository _repository = new();
+    private readonly InMemoryCustomerRepository _repository;
     private readonly RecordingEventPublisher _events = new();
     private readonly WebApplicationFactory<CustomerSvc::Program> _factory;
 
     public CustomerEndpointTests()
     {
+        _repository = new InMemoryCustomerRepository(_events);
         var repository = _repository;
         _factory = new WebApplicationFactory<CustomerSvc::Program>().WithWebHostBuilder(builder =>
             builder.ConfigureTestServices(services =>
@@ -204,7 +206,7 @@ public sealed class CustomerEndpointTests : IDisposable
         var published = Assert.Single(_events.Events);
         Assert.Equal(Topics.Customers, published.Destination);
         Assert.Equal(EventTypes.CustomerCreated, published.EventType);
-        Assert.Equal(customer.Id, Assert.IsType<CustomerEvent>(published.Payload).CustomerId);
+        Assert.Equal(customer.Id, RecordingEventPublisher.As<CustomerEvent>(published.Payload).CustomerId);
     }
 
     [Fact]
@@ -214,7 +216,7 @@ public sealed class CustomerEndpointTests : IDisposable
         await SendAsync(HttpMethod.Put, $"/customers/{customer.Id}", "customers.write", new { name = "Ada L." });
 
         Assert.Equal(EventTypes.CustomerUpdated, _events.Events[^1].EventType);
-        Assert.Equal("Ada L.", Assert.IsType<CustomerEvent>(_events.Events[^1].Payload).Name);
+        Assert.Equal("Ada L.", RecordingEventPublisher.As<CustomerEvent>(_events.Events[^1].Payload).Name);
     }
 
     [Fact]
@@ -268,13 +270,21 @@ public sealed class CustomerEndpointTests : IDisposable
         });
     }
 
-    private sealed class InMemoryCustomerRepository : ICustomerRepository
+    private sealed class InMemoryCustomerRepository(RecordingEventPublisher relay) : ICustomerRepository
     {
         private readonly ConcurrentDictionary<string, Customer> _customers = new();
 
         public bool ConflictOnCreate { get; set; }
 
-        public Task<Customer> CreateAsync(Customer customer, CancellationToken ct)
+        private void RelayAll(IReadOnlyList<OutboxEvent> events)
+        {
+            foreach (var e in events)
+            {
+                relay.PublishStoredAsync(e, CancellationToken.None).GetAwaiter().GetResult();
+            }
+        }
+
+        public Task<Customer> CreateAsync(Customer customer, IReadOnlyList<OutboxEvent> events, CancellationToken ct)
         {
             if (ConflictOnCreate)
             {
@@ -283,6 +293,7 @@ public sealed class CustomerEndpointTests : IDisposable
 
             var stored = customer with { ETag = NewEtag() };
             _customers[customer.Id] = stored;
+            RelayAll(events);
             return Task.FromResult(stored);
         }
 
@@ -292,20 +303,21 @@ public sealed class CustomerEndpointTests : IDisposable
         public Task<IReadOnlyList<Customer>> ListAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<Customer>>(_customers.Values.ToList());
 
-        public Task<Customer?> ReplaceAsync(Customer customer, CancellationToken ct)
+        public Task<Customer?> ReplaceAsync(Customer customer, IReadOnlyList<OutboxEvent> events, CancellationToken ct)
         {
             if (!_customers.TryGetValue(customer.Id, out var current))
             {
                 return Task.FromResult<Customer?>(null);
             }
 
-            if (customer.ETag is not null && customer.ETag != current.ETag)
+            if (OutboxDocuments.NormalizeETag(customer.ETag) is { } expected && expected != OutboxDocuments.NormalizeETag(current.ETag))
             {
-                throw Cosmos(HttpStatusCode.PreconditionFailed);
+                throw new VersionConflictException();
             }
 
             var stored = customer with { ETag = NewEtag() };
             _customers[customer.Id] = stored;
+            RelayAll(events);
             return Task.FromResult<Customer?>(stored);
         }
 

@@ -3,6 +3,8 @@ image:
   repository: hub/integration-service
 entra:
   enabled: false
+cosmos:
+  enabled: true
 serviceBus:
   enabled: true
 env:

@@ -18,6 +18,11 @@ public sealed record Order(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt)
 {
+    /// <summary>Entity version sent back for optimistic concurrency; changes only when the order itself changes.</summary>
+    [JsonPropertyName("_etag")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ETag { get; init; }
+
     [JsonIgnore]
     public bool IsTerminal => Status is OrderStatus.Completed or OrderStatus.Failed;
 }

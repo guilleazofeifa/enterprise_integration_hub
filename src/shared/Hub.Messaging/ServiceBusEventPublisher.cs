@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Hub.Common;
+using Hub.Messaging.Outbox;
 
 namespace Hub.Messaging;
 
@@ -17,11 +18,17 @@ public sealed class ServiceBusEventPublisher(ServiceBusClient client, ICorrelati
         await GetSender(destination).SendMessageAsync(message, ct);
     }
 
-    public static ServiceBusMessage BuildMessage<T>(string eventType, T payload, string? correlationId)
+    public async Task PublishStoredAsync(OutboxEvent outboxEvent, CancellationToken ct)
+    {
+        var message = BuildMessage(outboxEvent.EventType, outboxEvent.Payload, outboxEvent.CorrelationId, outboxEvent.Id);
+        await GetSender(outboxEvent.Destination).SendMessageAsync(message, ct);
+    }
+
+    public static ServiceBusMessage BuildMessage<T>(string eventType, T payload, string? correlationId, string? messageId = null)
     {
         var message = new ServiceBusMessage(BinaryData.FromObjectAsJson(payload, Json))
         {
-            MessageId = Guid.NewGuid().ToString("N"),
+            MessageId = messageId ?? Guid.NewGuid().ToString("N"),
             Subject = eventType,
             ContentType = "application/json",
             CorrelationId = correlationId ?? Common.CorrelationId.Resolve(null),

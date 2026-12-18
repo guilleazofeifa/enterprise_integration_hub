@@ -44,35 +44,6 @@ public class BuildMessageTests
     }
 }
 
-public class BestEffortPublishingTests
-{
-    private sealed class FailingPublisher(Exception exception) : IEventPublisher
-    {
-        public Task PublishAsync<T>(string destination, string eventType, T payload, CancellationToken ct) =>
-            Task.FromException(exception);
-    }
-
-    private sealed class OkPublisher : IEventPublisher
-    {
-        public Task PublishAsync<T>(string destination, string eventType, T payload, CancellationToken ct) =>
-            Task.CompletedTask;
-    }
-
-    [Fact]
-    public async Task ReturnsTrueOnSuccess() =>
-        Assert.True(await new OkPublisher().TryPublishAsync(NullLogger.Instance, Topics.Orders, "x", 1, CancellationToken.None));
-
-    [Fact]
-    public async Task SwallowsBrokerFailures() =>
-        Assert.False(await new FailingPublisher(new InvalidOperationException("broker down"))
-            .TryPublishAsync(NullLogger.Instance, Topics.Orders, "x", 1, CancellationToken.None));
-
-    [Fact]
-    public async Task DoesNotSwallowCancellation() =>
-        await Assert.ThrowsAsync<OperationCanceledException>(() => new FailingPublisher(new OperationCanceledException())
-            .TryPublishAsync(NullLogger.Instance, Topics.Orders, "x", 1, CancellationToken.None));
-}
-
 public class MessagingRegistrationTests
 {
     private static IEventPublisher Resolve(Dictionary<string, string?> values)
