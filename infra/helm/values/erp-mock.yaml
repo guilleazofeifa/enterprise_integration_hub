@@ -1,0 +1,13 @@
+# Dev/QA only: an in-memory ERP stand-in with fault injection. It has no authentication, so it is
+# reachable only inside the cluster (ClusterIP, no ingress) and must never be deployed to production.
+image:
+  repository: hub/erp-mock
+entra:
+  enabled: false
+workloadIdentity:
+  enabled: false
+replicaCount: 1
+autoscaling:
+  enabled: false
+podDisruptionBudget:
+  enabled: false
