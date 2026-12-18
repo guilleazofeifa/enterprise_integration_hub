@@ -4,6 +4,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\shared\Hub.Common\Hub.Common.csproj" />
+    <ProjectReference Include="..\..\shared\Hub.Messaging\Hub.Messaging.csproj" />
   </ItemGroup>
 
 </Project>

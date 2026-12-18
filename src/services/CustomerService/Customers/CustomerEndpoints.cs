@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Mail;
 using Hub.Common.Security;
+using Hub.Messaging;
+using Hub.Messaging.Contracts;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Azure.Cosmos;
 
@@ -20,7 +22,8 @@ public static class CustomerEndpoints
         return app;
     }
 
-    private static async Task<IResult> CreateAsync(CreateCustomerRequest request, ICustomerRepository repository, CancellationToken ct)
+    private static async Task<IResult> CreateAsync(
+        CreateCustomerRequest request, ICustomerRepository repository, IEventPublisher events, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         var errors = Validate(request.Name, request.Email, required: true);
         if (errors.Count > 0)
@@ -46,6 +49,7 @@ public static class CustomerEndpoints
             return Results.Conflict(new { error = "A customer with this id already exists; retry." });
         }
 
+        await events.TryPublishAsync(loggerFactory.CreateLogger("Customers"), Topics.Customers, EventTypes.CustomerCreated, ToEvent(created), ct);
         return Results.Created($"/customers/{created.Id}", created);
     }
 
@@ -58,7 +62,9 @@ public static class CustomerEndpoints
     private static async Task<IResult> ListAsync(ICustomerRepository repository, CancellationToken ct) =>
         Results.Ok(await repository.ListAsync(ct));
 
-    private static async Task<IResult> UpdateAsync(string id, UpdateCustomerRequest request, [FromHeader(Name = "If-Match")] string? ifMatch, ICustomerRepository repository, CancellationToken ct)
+    private static async Task<IResult> UpdateAsync(
+        string id, UpdateCustomerRequest request, [FromHeader(Name = "If-Match")] string? ifMatch,
+        ICustomerRepository repository, IEventPublisher events, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         var errors = Validate(request.Name, request.Email, required: false);
         if (errors.Count > 0)
@@ -91,8 +97,17 @@ public static class CustomerEndpoints
             return Results.StatusCode(StatusCodes.Status412PreconditionFailed);
         }
 
-        return stored is null ? Results.NotFound() : Results.Ok(stored);
+        if (stored is null)
+        {
+            return Results.NotFound();
+        }
+
+        await events.TryPublishAsync(loggerFactory.CreateLogger("Customers"), Topics.Customers, EventTypes.CustomerUpdated, ToEvent(stored), ct);
+        return Results.Ok(stored);
     }
+
+    private static CustomerEvent ToEvent(Customer customer) =>
+        new(customer.Id, customer.Name, customer.Email, customer.UpdatedAt);
 
     /// <param name="required">True on create (both fields mandatory); on update only supplied fields are checked.</param>
     private static Dictionary<string, string[]> Validate(string? name, string? email, bool required)

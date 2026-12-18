@@ -6,6 +6,8 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
+using Hub.Messaging;
+using Hub.Messaging.Contracts;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -29,6 +31,7 @@ public sealed class OrderEndpointTests : IDisposable
         new(Encoding.UTF8.GetBytes("integration-test-signing-key-0123456789"));
 
     private readonly InMemoryOrderRepository _repository = new();
+    private readonly RecordingEventPublisher _events = new();
     private readonly WebApplicationFactory<OrderSvc::Program> _factory;
 
     public OrderEndpointTests()
@@ -38,6 +41,8 @@ public sealed class OrderEndpointTests : IDisposable
             {
                 services.RemoveAll<IOrderRepository>();
                 services.AddSingleton<IOrderRepository>(_repository);
+                services.RemoveAll<IEventPublisher>();
+                services.AddSingleton<IEventPublisher>(_events);
                 services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
                 {
                     var configuration = new OpenIdConnectConfiguration { Issuer = Issuer };
@@ -175,6 +180,78 @@ public sealed class OrderEndpointTests : IDisposable
 
         var read = await SendAsync(HttpMethod.Get, $"/orders/{created.Id}?customerId=CUS-001", "orders.read", roles: "Viewer");
         Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+    }
+
+    [Fact]
+    public async Task CreatePublishesOrderCreatedToTheOrdersTopic()
+    {
+        var order = await CreateAsync("CUS-001", 25);
+
+        var published = Assert.Single(_events.Events);
+        Assert.Equal(Topics.Orders, published.Destination);
+        Assert.Equal(EventTypes.OrderCreated, published.EventType);
+        var payload = Assert.IsType<OrderEvent>(published.Payload);
+        Assert.Equal(order.Id, payload.OrderId);
+        Assert.Equal("CUS-001", payload.CustomerId);
+        Assert.Equal("Pending", payload.Status);
+        Assert.Equal(25m, payload.Amount);
+    }
+
+    [Theory]
+    [InlineData("Completed", EventTypes.OrderCompleted)]
+    [InlineData("Failed", EventTypes.OrderFailed)]
+    public async Task StatusTransitionPublishesItsOwnEvent(string status, string expectedEvent)
+    {
+        var order = await CreateAsync("CUS-001", 10);
+        await SendAsync(HttpMethod.Put, $"/orders/{order.Id}", "orders.write", new { customerId = "CUS-001", status });
+
+        Assert.Equal(expectedEvent, _events.Events[^1].EventType);
+    }
+
+    [Fact]
+    public async Task AmountChangeWithoutStatusChangePublishesOrderUpdated()
+    {
+        var order = await CreateAsync("CUS-001", 10);
+        await SendAsync(HttpMethod.Put, $"/orders/{order.Id}", "orders.write", new { customerId = "CUS-001", amount = 12 });
+
+        Assert.Equal(EventTypes.OrderUpdated, _events.Events[^1].EventType);
+    }
+
+    [Fact]
+    public async Task RejectedRequestsPublishNothing()
+    {
+        await SendAsync(HttpMethod.Post, "/orders", "orders.write", new { customerId = "CUS-001", amount = 0 });
+        await SendAsync(HttpMethod.Put, "/orders/ORD-NOPE", "orders.write", new { customerId = "CUS-001", status = "Failed" });
+
+        Assert.Empty(_events.Events);
+    }
+
+    [Fact]
+    public async Task BrokerFailureDoesNotFailTheRequest()
+    {
+        _events.Fail = true;
+
+        var response = await SendAsync(HttpMethod.Post, "/orders", "orders.write", new { customerId = "CUS-001", amount = 10 });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CorrelationIdIsEchoedOrGenerated()
+    {
+        using var client = _factory.CreateClient();
+        using var withId = new HttpRequestMessage(HttpMethod.Get, new Uri("/health", UriKind.Relative));
+        withId.Headers.Add("X-Correlation-Id", "trace-42");
+        using var echoed = await client.SendAsync(withId);
+        Assert.Equal("trace-42", echoed.Headers.GetValues("X-Correlation-Id").Single());
+
+        using var generated = await client.GetAsync(new Uri("/health", UriKind.Relative));
+        Assert.Equal(32, generated.Headers.GetValues("X-Correlation-Id").Single().Length);
+
+        using var malicious = new HttpRequestMessage(HttpMethod.Get, new Uri("/health", UriKind.Relative));
+        malicious.Headers.TryAddWithoutValidation("X-Correlation-Id", "<script>");
+        using var replaced = await client.SendAsync(malicious);
+        Assert.NotEqual("<script>", replaced.Headers.GetValues("X-Correlation-Id").Single());
     }
 
     private async Task<Order> CreateAsync(string customerId, decimal amount)

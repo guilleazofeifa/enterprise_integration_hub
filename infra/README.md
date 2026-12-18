@@ -28,6 +28,29 @@ infra/
   name the federated credential trusts.
 - **Probes**: `/health/live` and `/health/ready`.
 
+## Messaging (Sprint 6)
+
+```text
+Order Service    --OrderCreated/Updated/Completed/Failed--> orders-topic    --\
+                                                                              subscription "integration" (auto-forward)
+Customer Service --CustomerCreated/Updated---------------> customers-topic --/            |
+                                                                                          v
+                                                          integration-queue  --> Integration Service
+                                                          (max 5 deliveries, then integration-queue/$deadletterqueue)
+                                                          retry-queue (reserved for Triggered Retry, Sprints 8/10)
+```
+
+- **Auth**: Service Bus local (SAS) auth is disabled. Services use `ServiceBus__FullyQualifiedNamespace` with Workload
+  ID. Order/Customer have *Data Sender* on their own topic only; Integration has *Data Receiver* on its queue only.
+- **Local dev**: with no `ServiceBus` configuration, publishers log and drop events (`NoOpEventPublisher`) and the
+  Integration Service starts without consuming. For a real broker set `ServiceBus:ConnectionString`
+  (user-secrets / env var, never committed).
+- **Message contract**: JSON body; `MessageId` unique per publish, `Subject`/`eventType` = event type,
+  `CorrelationId` = the request's `X-Correlation-Id` (generated if absent or malformed, echoed on every response).
+- **Known gap**: publishing is best-effort after the Cosmos write (a failed publish is logged, not surfaced). The
+  Transactional Outbox (Sprint 9) closes it; consumers must be idempotent (also Sprint 9), since delivery is
+  at-least-once.
+
 ## Deploy (dev)
 
 ```powershell
@@ -51,10 +74,11 @@ kubectl create namespace hub
 
 # One release per service. Release name == service name; clientId comes from identityClientIds.
 $ids = (Get-Content outputs.json | ConvertFrom-Json).identityClientIds.value
-foreach ($svc in 'order-service','customer-service','query-service') {
+foreach ($svc in 'order-service','customer-service','query-service','integration-service') {
   helm upgrade --install $svc infra/helm/hub-service -n hub `
     -f infra/helm/values/dev.yaml -f infra/helm/values/$svc.yaml `
     --set global.imageRegistry=$(az acr show -n $acr --query loginServer -o tsv) `
+    --set global.serviceBusNamespace=$((Get-Content outputs.json | ConvertFrom-Json).serviceBusNamespace.value) `
     --set global.cosmosEndpoint=$((Get-Content outputs.json | ConvertFrom-Json).cosmosEndpoint.value) `
     --set image.tag=dev --set serviceAccount.clientId=$($ids.$svc)
 }

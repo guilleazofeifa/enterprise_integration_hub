@@ -58,6 +58,10 @@ spec:
             - name: Cosmos__CreateResources
               value: "false"
             {{- end }}
+            {{- if .Values.serviceBus.enabled }}
+            - name: ServiceBus__FullyQualifiedNamespace
+              value: {{ required "global.serviceBusNamespace is required when serviceBus.enabled" .Values.global.serviceBusNamespace | quote }}
+            {{- end }}
             {{- range $name, $value := .Values.env }}
             - name: {{ $name }}
               value: {{ $value | quote }}

@@ -5,3 +5,5 @@ cosmos:
 ingress:
   enabled: true
   paths: ["/customers"]
+serviceBus:
+  enabled: true
