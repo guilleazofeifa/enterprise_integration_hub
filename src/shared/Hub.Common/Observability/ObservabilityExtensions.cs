@@ -79,7 +79,11 @@ public static class ObservabilityExtensions
                         o.Filter = context => !IsProbe(context.Request.Path);
                         o.RecordException = true;
                     })
-                    .AddHttpClientInstrumentation(o => o.RecordException = true)
+                    .AddHttpClientInstrumentation(o =>
+                    {
+                        o.RecordException = true;
+                        o.EnrichWithHttpRequestMessage = HubTelemetry.EnrichHttpClientSpan;
+                    })
                     .AddSource(HubTelemetry.ActivitySourceName, "Azure.*");
                 if (!string.IsNullOrWhiteSpace(otlp))
                 {

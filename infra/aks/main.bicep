@@ -22,6 +22,15 @@ type logicAppsSettings = {
   escalationEmail: string
 }
 
+type monitoringSettings = {
+  @description('Mailbox that receives the Azure Monitor alerts.')
+  @minLength(3)
+  alertEmail: string
+
+  @description('Also create an Azure Managed Grafana instance (billed hourly).')
+  deployGrafana: bool?
+}
+
 var deployLogicApps = logicApps != null
 
 @description('Short environment name, used in resource names.')
@@ -54,6 +63,9 @@ param clusterAdminPrincipalId string = ''
 
 @description('Settings for the Error Notification and Escalation Logic Apps. Leave unset to not deploy them (and not create the integration-failures topic); when set, every value is required and validated before anything is deployed.')
 param logicApps logicAppsSettings?
+
+@description('Azure Monitor alerts, platform diagnostics and (optionally) Managed Grafana. Leave unset to deploy none of them.')
+param monitoring monitoringSettings?
 
 
 var suffix = uniqueString(resourceGroup().id)
@@ -527,6 +539,20 @@ module logicAppsModule 'logic-apps.bicep' = if (deployLogicApps) {
   }
 }
 
+module monitoringModule 'monitoring.bicep' = if (monitoring != null) {
+  name: 'monitoring'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    environment: environment
+    logAnalyticsWorkspaceId: law.id
+    serviceBusName: serviceBus.name
+    cosmosAccountName: cosmos.name
+    alertEmail: monitoring!.alertEmail
+    deployGrafana: monitoring!.?deployGrafana ?? false
+  }
+}
+
 output acrName string = acr.name
 output acrLoginServer string = acr.properties.loginServer
 output aksName string = aks.name
@@ -544,3 +570,4 @@ output identityClientIds object = {
   'query-service': identity[indexOf(serviceNames, 'query-service')].properties.clientId
   'integration-service': identity[indexOf(serviceNames, 'integration-service')].properties.clientId
 }
+output grafanaEndpoint string = monitoring != null ? monitoringModule!.outputs.grafanaEndpoint : ''

@@ -95,3 +95,29 @@ public class ObservabilityTests
         Assert.Contains("hub.test.probe", seen);
     }
 }
+
+public class BackendTagTests
+{
+    [Fact]
+    public void ABackendSetOnTheRequestIsCopiedOntoTheCallSpan()
+    {
+        using var activity = new Activity("outgoing").Start();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "http://host.invalid/x");
+        request.Options.Set(HubTelemetry.BackendOption, "erp");
+
+        HubTelemetry.EnrichHttpClientSpan(activity, request);
+
+        Assert.Equal("erp", activity.GetTagItem(HubTelemetry.BackendTag));
+    }
+
+    [Fact]
+    public void ACallWithoutABackendGetsNoTag()
+    {
+        using var activity = new Activity("outgoing").Start();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "http://host.invalid/x");
+
+        HubTelemetry.EnrichHttpClientSpan(activity, request);
+
+        Assert.Null(activity.GetTagItem(HubTelemetry.BackendTag));
+    }
+}

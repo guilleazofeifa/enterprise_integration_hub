@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Hub.Common;
+using Hub.Common.Observability;
 using Polly.CircuitBreaker;
 using Polly.Timeout;
 
@@ -54,6 +55,7 @@ public sealed class ErpClient(IHttpClientFactory httpClientFactory, ErpResilienc
             Content = JsonContent.Create(request),
         };
         message.Headers.Add(CorrelationId.HeaderName, correlationId);
+        message.Options.Set(HubTelemetry.BackendOption, "erp"); // dashboards and alerts find ERP calls by this tag, not by host name
 
         HttpResponseMessage response;
         try

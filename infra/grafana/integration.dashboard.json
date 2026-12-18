@@ -1,0 +1,172 @@
+{
+  "uid": "hub-integration",
+  "title": "Hub - Integration",
+  "description": "Response time of the backend systems the Integration Service calls: ERP now; CRM and Inventory appear automatically once their clients set the hub.backend tag (PLAN.md section 19).",
+  "tags": [
+    "hub"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Azure Monitor",
+        "type": "datasource",
+        "query": "grafana-azure-monitor-datasource",
+        "current": {}
+      },
+      {
+        "name": "workspace",
+        "label": "Log Analytics workspace (resource id)",
+        "type": "textbox",
+        "query": "",
+        "description": "Bicep deploys it as law-<prefix>-<env>; paste its resource id"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 11,
+      "title": "ERP response time p50 / p95 (ms)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-azure-monitor-datasource",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "Azure Log Analytics",
+          "azureLogAnalytics": {
+            "query": "AppDependencies | where tostring(Properties[\"hub.backend\"]) == \"erp\" | summarize p50 = percentile(DurationMs, 50), p95 = percentile(DurationMs, 95) by bin(TimeGenerated, 5m) | order by TimeGenerated asc",
+            "resources": [
+              "$workspace"
+            ],
+            "resultFormat": "time_series"
+          }
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "ERP failures (non-successful calls)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-azure-monitor-datasource",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "Azure Log Analytics",
+          "azureLogAnalytics": {
+            "query": "AppDependencies | where tostring(Properties[\"hub.backend\"]) == \"erp\" | summarize Failures = countif(Success == false), Calls = count() by bin(TimeGenerated, 5m) | order by TimeGenerated asc",
+            "resources": [
+              "$workspace"
+            ],
+            "resultFormat": "time_series"
+          }
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Response time by backend system (p95 ms, by hub.backend tag)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-azure-monitor-datasource",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "Azure Log Analytics",
+          "azureLogAnalytics": {
+            "query": "AppDependencies | extend backend = tostring(Properties[\"hub.backend\"]) | where backend != \"\" | summarize p95 = percentile(DurationMs, 95) by bin(TimeGenerated, 5m), backend | order by TimeGenerated asc",
+            "resources": [
+              "$workspace"
+            ],
+            "resultFormat": "time_series"
+          }
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Circuit breaker pauses and retries seen by the Integration Service (log lines)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-azure-monitor-datasource",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "Azure Log Analytics",
+          "azureLogAnalytics": {
+            "query": "AppTraces | where AppRoleName == \"integration-service\" and Message has_any (\"circuit\", \"Retrying\") | summarize Lines = count() by bin(TimeGenerated, 5m) | order by TimeGenerated asc",
+            "resources": [
+              "$workspace"
+            ],
+            "resultFormat": "time_series"
+          }
+        }
+      ]
+    }
+  ]
+}

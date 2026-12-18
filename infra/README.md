@@ -193,3 +193,14 @@ See ADR-009. Every service exports traces, metrics and logs with OpenTelemetry.
   still allows keys. With neither set nothing is exported.
 - **Find one request:** search traces for the `hub.correlation_id` tag (the `X-Correlation-Id` the caller got back).
 - **Tuning:** `Observability__SamplingRatio` (0..1, default 1).
+
+## Monitoring and dashboards (Sprint 14)
+See ADR-010. Set `param monitoring = { alertEmail: '...', deployGrafana: true }` in the `.bicepparam` (omit it to deploy none of this).
+- **Alerts** (action group by email): dead-lettered messages, message backlog, API 5xx rate, ERP p95 latency (ERP calls are found by the `hub.backend` tag). Thresholds are parameters of
+  `monitoring.bicep`.
+- **Dashboards:** with `deployGrafana`, the `grafanaEndpoint` output is the Managed Grafana URL (grant yourself Grafana Admin on it). In
+  Grafana choose Dashboards > New > Import and upload each file of `infra/grafana/` (`api`, `messaging`, `integration`). Set the
+  variables: `workspace` = the Log Analytics workspace resource id (`law-<prefix>-<env>`), and for Messaging `servicebus` = the Service Bus
+  namespace resource id. The Azure Monitor data source of a Managed Grafana exists out of the box.
+- **Dead-letter runbook:** an alert means messages are in a DLQ. Inspect them (Service Bus Explorer in the portal), fix the cause, then
+  replay or discard; a replay tool is not built yet.
