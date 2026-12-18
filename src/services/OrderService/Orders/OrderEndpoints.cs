@@ -1,5 +1,7 @@
 using System.Security.Claims;
+using System.Net;
 using Hub.Common.Security;
+using Microsoft.Azure.Cosmos;
 
 namespace OrderService.Orders;
 
@@ -27,14 +29,23 @@ public static class OrderEndpoints
 
         var now = DateTimeOffset.UtcNow;
         var order = new Order(
-            $"ORD-{Guid.NewGuid():N}"[..12].ToUpperInvariant(),
+            $"ORD-{Guid.NewGuid():N}"[..20].ToUpperInvariant(),
             request.CustomerId!,
             OrderStatus.Pending,
             request.Amount,
             now,
             now);
 
-        var created = await repository.CreateAsync(order, ct);
+        Order created;
+        try
+        {
+            created = await repository.CreateAsync(order, ct);
+        }
+        catch (CosmosException e) when (e.StatusCode == HttpStatusCode.Conflict)
+        {
+            return Results.Conflict(new { error = "An order with this id already exists; retry." });
+        }
+
         return Results.Created($"/orders/{created.Id}?customerId={created.CustomerId}", created);
     }
 
