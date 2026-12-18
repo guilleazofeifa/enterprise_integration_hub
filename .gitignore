@@ -5,3 +5,5 @@ node_modules/
 *.user
 local.settings.json
 TestResults/
+
+outputs.json

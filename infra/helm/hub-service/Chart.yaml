@@ -1,0 +1,6 @@
+apiVersion: v2
+name: hub-service
+description: Shared chart for the Enterprise Integration Hub .NET services (ADR-002)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

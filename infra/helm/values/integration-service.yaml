@@ -1,0 +1,12 @@
+# Internal only: reached through Service Bus (Sprint 6+), never through the ingress.
+image:
+  repository: hub/integration-service
+entra:
+  enabled: false
+workloadIdentity:
+  enabled: false
+autoscaling:
+  minReplicas: 1
+  maxReplicas: 3
+podDisruptionBudget:
+  enabled: false

@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Hub.Common.Health;
 using Hub.Common.Persistence;
 using Hub.Common.Security;
 using CustomerService.Customers;
@@ -23,7 +24,7 @@ if (app.Environment.IsDevelopment())
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
+app.MapHubHealth();
 
 app.MapGet("/whoami", (ClaimsPrincipal user) => Results.Ok(new
 {
