@@ -1,10 +1,31 @@
 <!--
   Azure API Management policy applied to the Hub APIs.
-  Named values required: entra-tenant-id, entra-api-audience (the EIH API client ID).
+  Named values required: entra-tenant-id, entra-api-audience (the EIH API client ID), spa-origin (the Angular app origin).
+  Backend routing (set-backend-service) is added per API by infra/aks/apim-backend.bicep.
 -->
 <policies>
   <inbound>
     <base />
+    <cors allow-credentials="false">
+      <allowed-origins>
+        <origin>{{spa-origin}}</origin>
+      </allowed-origins>
+      <allowed-methods>
+        <method>GET</method>
+        <method>POST</method>
+        <method>PUT</method>
+      </allowed-methods>
+      <allowed-headers>
+        <header>Authorization</header>
+        <header>Content-Type</header>
+        <header>If-Match</header>
+        <header>X-Correlation-Id</header>
+      </allowed-headers>
+      <expose-headers>
+        <header>ETag</header>
+        <header>X-Correlation-Id</header>
+      </expose-headers>
+    </cors>
     <validate-jwt header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized">
       <openid-config url="https://login.microsoftonline.com/{{entra-tenant-id}}/v2.0/.well-known/openid-configuration" />
       <audiences>

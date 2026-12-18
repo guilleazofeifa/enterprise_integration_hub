@@ -1,0 +1,83 @@
+# Defaults shared by every service. Per-service overrides live in ../values/<service>.yaml;
+# environment-wide settings (registry, tenant, Cosmos endpoint) come from ../values/<env>.yaml or --set.
+
+global:
+  imageRegistry: ""        # e.g. acrhubdev.azurecr.io
+  tenantId: ""             # Entra tenant
+  audience: ""             # EIH API app (client) id: the JWT audience
+  cosmosEndpoint: ""       # https://<account>.documents.azure.com:443/
+  cosmosDatabase: hub
+  ingressHost: ""          # host APIM calls; empty matches any host
+
+image:
+  repository: ""           # e.g. hub/order-service (registry is prefixed from global.imageRegistry)
+  tag: latest
+  pullPolicy: IfNotPresent
+
+replicaCount: 2
+containerPort: 8080
+
+serviceAccount:
+  create: true
+  name: ""
+  # Client id of the user-assigned managed identity federated with this service account (Bicep output).
+  clientId: ""
+
+# Adds the azure.workload.identity/use pod label so the webhook injects the federated token.
+workloadIdentity:
+  enabled: true
+
+# Wire Entra JWT validation settings (EntraId__*).
+entra:
+  enabled: true
+
+# Wire Cosmos DB access through Entra (Cosmos__*). Containers are provisioned by Bicep.
+cosmos:
+  enabled: false
+
+env: {}                    # extra plain environment variables
+
+ingress:
+  enabled: false
+  className: webapprouting.kubernetes.azure.com
+  annotations: {}
+  paths: []                # e.g. ["/orders"]
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+probes:
+  liveness:
+    path: /health/live
+    initialDelaySeconds: 5
+    periodSeconds: 10
+  readiness:
+    path: /health/ready
+    initialDelaySeconds: 3
+    periodSeconds: 5
+
+# Key Vault secrets mounted with the Secrets Store CSI driver (authenticated via Workload ID).
+keyVault:
+  enabled: false
+  name: ""
+  tenantId: ""
+  mountPath: /mnt/secrets
+  secrets: []              # list of Key Vault secret names, mounted as files
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []

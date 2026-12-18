@@ -12,12 +12,14 @@ public sealed class CosmosOrderRepository : IOrderRepository
 
     private readonly CosmosClient _client;
     private readonly string _database;
+    private readonly bool _createResources;
     private readonly Lazy<Task<Container>> _container;
 
     public CosmosOrderRepository(CosmosClient client, IOptions<CosmosSettings> settings)
     {
         _client = client;
         _database = settings.Value.Database;
+        _createResources = settings.Value.CreateResources;
         _container = new Lazy<Task<Container>>(EnsureContainerAsync);
     }
 
@@ -75,6 +77,12 @@ public sealed class CosmosOrderRepository : IOrderRepository
 
     private async Task<Container> EnsureContainerAsync()
     {
+        if (!_createResources)
+        {
+            // Provisioned by Bicep (infra/aks); data-plane RBAC cannot create databases.
+            return _client.GetContainer(_database, ContainerName);
+        }
+
         var database = await _client.CreateDatabaseIfNotExistsAsync(_database);
         var container = await database.Database.CreateContainerIfNotExistsAsync(ContainerName, "/customerId");
         return container.Container;

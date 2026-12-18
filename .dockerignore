@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+**/node_modules/
+**/.vs/
+**/*.user
+.git/
+.github/
+docs/
+infra/
+tests/
+src/frontend/

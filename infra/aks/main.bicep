@@ -1,0 +1,290 @@
+// Enterprise Integration Hub: AKS platform (ADR-002).
+// Resource-group scope:  az deployment group create -g <rg> -f main.bicep -p main.dev.bicepparam
+//
+// Creates: Log Analytics, ACR, AKS (OIDC + Workload ID + app routing + Key Vault CSI + Container Insights),
+// Key Vault (RBAC), Cosmos DB (serverless, keys disabled) with the plan's containers, and one user-assigned
+// managed identity per service, federated to its Kubernetes service account and granted least-privilege access.
+
+targetScope = 'resourceGroup'
+
+@description('Short environment name, used in resource names.')
+@allowed(['dev', 'qa', 'staging', 'prod'])
+param environment string = 'dev'
+
+param location string = resourceGroup().location
+
+@description('Prefix for resource names.')
+@minLength(2)
+@maxLength(10)
+param namePrefix string = 'hub'
+
+@description('Kubernetes namespace the services are deployed to.')
+param kubernetesNamespace string = 'hub'
+
+@description('Cosmos DB database name (must match global.cosmosDatabase in the Helm values).')
+param cosmosDatabase string = 'hub'
+
+param nodeVmSize string = 'Standard_D2ds_v5'
+
+@minValue(1)
+param nodeMinCount int = 1
+
+@minValue(1)
+param nodeMaxCount int = 3
+
+@description('Entra object id granted "Azure Kubernetes Service RBAC Cluster Admin" (local accounts are disabled). Empty to skip.')
+param clusterAdminPrincipalId string = ''
+
+var suffix = uniqueString(resourceGroup().id)
+var acrName = take('acr${namePrefix}${environment}${suffix}', 50)
+var aksName = 'aks-${namePrefix}-${environment}'
+var keyVaultName = take('kv-${namePrefix}-${environment}-${suffix}', 24)
+var cosmosName = take('cosmos-${namePrefix}-${environment}-${suffix}', 44)
+var lawName = 'law-${namePrefix}-${environment}'
+
+// Built-in role definition ids.
+var acrPullRole = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
+var keyVaultSecretsUserRole = '4633458b-17de-4789-ae69-9d1a8e7a4ba2'
+var aksRbacClusterAdminRole = 'b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b'
+var cosmosDataReaderRole = '00000000-0000-0000-0000-000000000001'
+var cosmosDataContributorRole = '00000000-0000-0000-0000-000000000002'
+
+// PLAN.md section 10.
+var cosmosContainers = [
+  { name: 'Orders', partitionKey: '/customerId' }
+  { name: 'Customers', partitionKey: '/id' }
+  { name: 'AuditLogs', partitionKey: '/serviceName' }
+  { name: 'OutboxMessages', partitionKey: '/type' }
+  { name: 'ProcessedMessages', partitionKey: '/messageId' }
+]
+
+// One identity per service (least privilege). Service account name == Helm release name.
+var serviceNames = [
+  'order-service'
+  'customer-service'
+  'query-service'
+  'integration-service'
+]
+
+// Data-plane grants. Entra data-plane roles cannot create databases/containers, which is why they are
+// provisioned here and the services run with Cosmos__CreateResources=false.
+var cosmosGrants = [
+  { service: 'order-service', role: cosmosDataContributorRole, scope: '/dbs/${cosmosDatabase}/colls/Orders' }
+  { service: 'customer-service', role: cosmosDataContributorRole, scope: '/dbs/${cosmosDatabase}/colls/Customers' }
+  { service: 'query-service', role: cosmosDataReaderRole, scope: '/dbs/${cosmosDatabase}' }
+]
+
+// Services that read secrets (ERP/CRM credentials) from Key Vault.
+var keyVaultReaders = [
+  'integration-service'
+]
+
+resource law 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
+  name: lawName
+  location: location
+  properties: {
+    sku: { name: 'PerGB2018' }
+    retentionInDays: 30
+  }
+}
+
+resource acr 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
+  name: acrName
+  location: location
+  sku: { name: 'Standard' }
+  properties: {
+    adminUserEnabled: false
+  }
+}
+
+resource aks 'Microsoft.ContainerService/managedClusters@2024-09-01' = {
+  name: aksName
+  location: location
+  identity: { type: 'SystemAssigned' }
+  sku: {
+    name: 'Base'
+    tier: 'Free'
+  }
+  properties: {
+    dnsPrefix: aksName
+    disableLocalAccounts: true
+    aadProfile: {
+      managed: true
+      enableAzureRBAC: true
+      tenantID: tenant().tenantId
+    }
+    agentPoolProfiles: [
+      {
+        name: 'system'
+        mode: 'System'
+        vmSize: nodeVmSize
+        osType: 'Linux'
+        count: nodeMinCount
+        minCount: nodeMinCount
+        maxCount: nodeMaxCount
+        enableAutoScaling: true
+        type: 'VirtualMachineScaleSets'
+      }
+    ]
+    networkProfile: {
+      networkPlugin: 'azure'
+      networkPluginMode: 'overlay'
+      networkPolicy: 'azure'
+    }
+    oidcIssuerProfile: { enabled: true }
+    securityProfile: {
+      workloadIdentity: { enabled: true }
+    }
+    ingressProfile: {
+      webAppRouting: { enabled: true }
+    }
+    addonProfiles: {
+      azureKeyvaultSecretsProvider: {
+        enabled: true
+        config: { enableSecretRotation: 'true' }
+      }
+      omsagent: {
+        enabled: true
+        config: { logAnalyticsWorkspaceResourceID: law.id }
+      }
+    }
+  }
+}
+
+// AKS pulls images with its kubelet identity: no image pull secrets.
+resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(acr.id, aks.id, acrPullRole)
+  scope: acr
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrPullRole)
+    principalId: aks.properties.identityProfile.kubeletidentity.objectId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource clusterAdmin 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(clusterAdminPrincipalId)) {
+  name: guid(aks.id, clusterAdminPrincipalId, aksRbacClusterAdminRole)
+  scope: aks
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', aksRbacClusterAdminRole)
+    principalId: clusterAdminPrincipalId
+  }
+}
+
+resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+  name: keyVaultName
+  location: location
+  properties: {
+    tenantId: tenant().tenantId
+    sku: { family: 'A', name: 'standard' }
+    enableRbacAuthorization: true
+    enableSoftDelete: true
+    enablePurgeProtection: true
+    softDeleteRetentionInDays: 30
+  }
+}
+
+resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-05-15' = {
+  name: cosmosName
+  location: location
+  kind: 'GlobalDocumentDB'
+  properties: {
+    databaseAccountOfferType: 'Standard'
+    capabilities: [{ name: 'EnableServerless' }]
+    locations: [
+      {
+        locationName: location
+        failoverPriority: 0
+        isZoneRedundant: false
+      }
+    ]
+    consistencyPolicy: { defaultConsistencyLevel: 'Session' }
+    // Entra only: account keys are disabled, so no key can leak.
+    disableLocalAuth: true
+    minimalTlsVersion: 'Tls12'
+  }
+}
+
+resource cosmosDb 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2024-05-15' = {
+  parent: cosmos
+  name: cosmosDatabase
+  properties: {
+    resource: { id: cosmosDatabase }
+  }
+}
+
+resource cosmosContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-05-15' = [
+  for container in cosmosContainers: {
+    parent: cosmosDb
+    name: container.name
+    properties: {
+      resource: {
+        id: container.name
+        partitionKey: {
+          paths: [container.partitionKey]
+          kind: 'Hash'
+        }
+      }
+    }
+  }
+]
+
+resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = [
+  for name in serviceNames: {
+    name: 'id-${namePrefix}-${environment}-${name}'
+    location: location
+  }
+]
+
+// Federates each identity with its service account: system:serviceaccount:<namespace>:<name>.
+resource federation 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = [
+  for (name, i) in serviceNames: {
+    parent: identity[i]
+    name: name
+    properties: {
+      issuer: aks.properties.oidcIssuerProfile.issuerURL
+      subject: 'system:serviceaccount:${kubernetesNamespace}:${name}'
+      audiences: ['api://AzureADTokenExchange']
+    }
+  }
+]
+
+resource cosmosRoleAssignment 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-05-15' = [
+  for grant in cosmosGrants: {
+    parent: cosmos
+    name: guid(cosmos.id, grant.service, grant.role, grant.scope)
+    properties: {
+      roleDefinitionId: '${cosmos.id}/sqlRoleDefinitions/${grant.role}'
+      principalId: identity[indexOf(serviceNames, grant.service)].properties.principalId
+      scope: '${cosmos.id}${grant.scope}'
+    }
+    dependsOn: [cosmosContainer]
+  }
+]
+
+resource keyVaultSecretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for name in keyVaultReaders: {
+    name: guid(keyVault.id, name, keyVaultSecretsUserRole)
+    scope: keyVault
+    properties: {
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', keyVaultSecretsUserRole)
+      principalId: identity[indexOf(serviceNames, name)].properties.principalId
+      principalType: 'ServicePrincipal'
+    }
+  }
+]
+
+output acrName string = acr.name
+output acrLoginServer string = acr.properties.loginServer
+output aksName string = aks.name
+output oidcIssuerUrl string = aks.properties.oidcIssuerProfile.issuerURL
+output keyVaultName string = keyVault.name
+output cosmosEndpoint string = cosmos.properties.documentEndpoint
+output cosmosDatabase string = cosmosDatabase
+@description('Pass as serviceAccount.clientId for each Helm release.')
+output identityClientIds object = {
+  'order-service': identity[indexOf(serviceNames, 'order-service')].properties.clientId
+  'customer-service': identity[indexOf(serviceNames, 'customer-service')].properties.clientId
+  'query-service': identity[indexOf(serviceNames, 'query-service')].properties.clientId
+  'integration-service': identity[indexOf(serviceNames, 'integration-service')].properties.clientId
+}

@@ -1,0 +1,89 @@
+# Infrastructure (Sprint 5, ADR-002)
+
+```text
+infra/
+  docker/Dockerfile        one multi-stage Dockerfile for every .NET service
+  aks/main.bicep           ACR, AKS, Key Vault, Cosmos DB, per-service managed identities
+  aks/apim-backend.bicep   AKS ingress as an APIM backend + the Hub JWT policy
+  helm/hub-service/        shared chart (Deployment, Service, HPA, PDB, Ingress, SecretProviderClass)
+  helm/values/             per-service values + environment values (dev.yaml)
+  apim/policies/           APIM policy (JWT validation, rate limit, correlation id)
+  entra/                   Entra app registration script
+```
+
+## How it fits together
+
+- **Images**: `infra/docker/Dockerfile` publishes any service project; the container listens on 8080 as the
+  non-root `app` user and runs fine with a read-only root filesystem.
+- **No secrets in pods**: each service has its own user-assigned managed identity, federated to the Kubernetes
+  service account `system:serviceaccount:<namespace>:<service>`. Cosmos DB has account keys disabled; the
+  services authenticate with Entra (`Cosmos__Endpoint`) and get only the data-plane role they need
+  (Order: `Orders` contributor, Customer: `Customers` contributor, Query: database reader).
+- **Provisioned, not created at runtime**: the Cosmos database and the five containers from PLAN.md section 10
+  are created by Bicep, so the pods run with `Cosmos__CreateResources=false`.
+- **Key Vault**: the Secrets Store CSI driver mounts secrets as files (`keyVault.enabled` in the chart); the
+  Integration Service identity has `Key Vault Secrets User`. Nothing uses it until Sprint 7.
+- **Naming contract**: the Helm release name must equal the service name in `serviceNames` in `main.bicep`
+  (`order-service`, `customer-service`, `query-service`, `integration-service`): it is the service account
+  name the federated credential trusts.
+- **Probes**: `/health/live` and `/health/ready`.
+
+## Deploy (dev)
+
+```powershell
+$rg = 'rg-hub-dev'
+az group create -n $rg -l westeurope
+az deployment group create -g $rg -f infra/aks/main.bicep -p infra/aks/main.dev.bicepparam `
+  -p clusterAdminPrincipalId=$(az ad signed-in-user show --query id -o tsv) `
+  --query properties.outputs > outputs.json   # do not commit
+
+$acr = (Get-Content outputs.json | ConvertFrom-Json).acrName.value
+
+# Build and push images (from the repository root).
+foreach ($s in 'Order','Customer','Query','Integration') {
+  az acr build -r $acr -t "hub/$($s.ToLower())-service:dev" -f infra/docker/Dockerfile `
+    --build-arg PROJECT=src/services/${s}Service .
+}
+
+az aks get-credentials -g $rg -n aks-hub-dev
+kubelogin convert-kubeconfig -l azurecli
+kubectl create namespace hub
+
+# One release per service. Release name == service name; clientId comes from identityClientIds.
+$ids = (Get-Content outputs.json | ConvertFrom-Json).identityClientIds.value
+foreach ($svc in 'order-service','customer-service','query-service') {
+  helm upgrade --install $svc infra/helm/hub-service -n hub `
+    -f infra/helm/values/dev.yaml -f infra/helm/values/$svc.yaml `
+    --set global.imageRegistry=$(az acr show -n $acr --query loginServer -o tsv) `
+    --set global.cosmosEndpoint=$((Get-Content outputs.json | ConvertFrom-Json).cosmosEndpoint.value) `
+    --set image.tag=dev --set serviceAccount.clientId=$($ids.$svc)
+}
+```
+
+`values/dev.yaml` deliberately omits the registry and Cosmos endpoint (they carry a generated suffix); pass them with `--set` from the
+`acrLoginServer` / `cosmosEndpoint` deployment outputs (add `--set global.cosmosEndpoint=<cosmosEndpoint>` to the `helm` command above).
+
+## Validate locally
+
+```bash
+helm lint infra/helm/hub-service -f infra/helm/values/dev.yaml -f infra/helm/values/order-service.yaml --set serviceAccount.clientId=x --set global.imageRegistry=r.example --set global.cosmosEndpoint=https://c.example
+helm template order-service infra/helm/hub-service -f infra/helm/values/dev.yaml -f infra/helm/values/order-service.yaml --set serviceAccount.clientId=x --set global.imageRegistry=r.example --set global.cosmosEndpoint=https://c.example
+docker build -f infra/docker/Dockerfile --build-arg PROJECT=src/services/OrderService -t hub/order-service:dev .
+```
+
+## Validation status
+
+`main.bicep`, `apim-backend.bicep` and `main.dev.bicepparam` compile with no errors or linter warnings
+(checked with the Bicep language server shipped in the VS Code Bicep extension, v0.50.24). That covers
+syntax, types and API-version schemas, not Azure-side rules (quotas, name availability, role assignment
+permissions), so run `az deployment group what-if` before the first real deployment. The Helm chart and the
+Docker image were tested locally (see above).
+
+## APIM
+
+After the ingress has a public address, register it as the backend and apply the policy:
+
+```powershell
+az deployment group create -g <apim-rg> -f infra/aks/apim-backend.bicep -p apimName=<apim> `
+  ingressBaseUrl=https://<ingress-host> entraTenantId=<tenant> entraApiAudience=<eih-api-client-id> spaOrigin=https://<spa-host>
+```

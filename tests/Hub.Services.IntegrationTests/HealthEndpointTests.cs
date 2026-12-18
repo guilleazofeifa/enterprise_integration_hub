@@ -26,11 +26,23 @@ public class HealthEndpointTests
     [Fact]
     public Task ErpMockHealthReturnsOk() => AssertHealthyAsync<ErpMockSvc::Program>();
 
-    private static async Task AssertHealthyAsync<T>() where T : class
+    [Theory]
+    [InlineData("/health/live")]
+    [InlineData("/health/ready")]
+    public async Task EveryServiceExposesKubernetesProbes(string path)
+    {
+        await AssertHealthyAsync<OrderSvc::Program>(path);
+        await AssertHealthyAsync<CustomerSvc::Program>(path);
+        await AssertHealthyAsync<QuerySvc::Program>(path);
+        await AssertHealthyAsync<IntegrationSvc::Program>(path);
+        await AssertHealthyAsync<ErpMockSvc::Program>(path);
+    }
+
+    private static async Task AssertHealthyAsync<T>(string path = "/health") where T : class
     {
         await using var factory = new WebApplicationFactory<T>();
         using var client = factory.CreateClient();
-        using var response = await client.GetAsync(new Uri("/health", UriKind.Relative));
+        using var response = await client.GetAsync(new Uri(path, UriKind.Relative));
         response.EnsureSuccessStatusCode();
     }
 }

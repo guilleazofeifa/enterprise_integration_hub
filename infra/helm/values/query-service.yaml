@@ -1,0 +1,7 @@
+image:
+  repository: hub/query-service
+cosmos:
+  enabled: true
+ingress:
+  enabled: true
+  paths: ["/query"]

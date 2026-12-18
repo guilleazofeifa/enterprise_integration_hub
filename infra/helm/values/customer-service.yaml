@@ -1,0 +1,7 @@
+image:
+  repository: hub/customer-service
+cosmos:
+  enabled: true
+ingress:
+  enabled: true
+  paths: ["/customers"]

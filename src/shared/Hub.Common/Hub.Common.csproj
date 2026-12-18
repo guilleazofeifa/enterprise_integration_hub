@@ -5,6 +5,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.*" />
+    <PackageReference Include="Azure.Identity" Version="1.*" />
     <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.*" />
     <!-- Required by the Cosmos SDK build check; keep at the patched 13.x line -->
     <PackageReference Include="Newtonsoft.Json" Version="13.*" />

@@ -1,0 +1,8 @@
+# Dev environment. Only public identifiers live here. The registry and Cosmos endpoint contain a
+# generated suffix, so pass them from the Bicep outputs:
+#   --set global.imageRegistry=<acrLoginServer> --set global.cosmosEndpoint=<cosmosEndpoint>
+# The chart refuses to render without them (required) rather than guessing.
+global:
+  tenantId: a8488db2-1a5b-405e-9119-e0316128b224
+  audience: 8ea7d8b2-a2f9-45ac-b57a-aa66171a2b95
+  cosmosDatabase: hub
