@@ -20,6 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../src/shared/Hub.Messaging/Hub.Messaging.csproj" />
     <ProjectReference Include="../../src/services/OrderService/OrderService.csproj" Aliases="OrderSvc" />
     <ProjectReference Include="../../src/services/CustomerService/CustomerService.csproj" Aliases="CustomerSvc" />
     <ProjectReference Include="../../src/services/QueryService/QueryService.csproj" Aliases="QuerySvc" />

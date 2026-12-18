@@ -7,6 +7,8 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
 using CustomerSvc::CustomerService.Customers;
+using Hub.Messaging;
+using Hub.Messaging.Contracts;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -30,6 +32,7 @@ public sealed class CustomerEndpointTests : IDisposable
         new(Encoding.UTF8.GetBytes("integration-test-signing-key-0123456789"));
 
     private readonly InMemoryCustomerRepository _repository = new();
+    private readonly RecordingEventPublisher _events = new();
     private readonly WebApplicationFactory<CustomerSvc::Program> _factory;
 
     public CustomerEndpointTests()
@@ -40,6 +43,8 @@ public sealed class CustomerEndpointTests : IDisposable
             {
                 services.RemoveAll<ICustomerRepository>();
                 services.AddSingleton<ICustomerRepository>(repository);
+                services.RemoveAll<IEventPublisher>();
+                services.AddSingleton<IEventPublisher>(_events);
                 services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
                 {
                     var configuration = new OpenIdConnectConfiguration { Issuer = Issuer };
@@ -189,6 +194,35 @@ public sealed class CustomerEndpointTests : IDisposable
         // created.ETag is now stale: a concurrent writer already changed the document.
         var stale = await SendAsync(HttpMethod.Put, $"/customers/{created.Id}", "customers.write", new { email = "x@example.com" }, ifMatch: created.ETag);
         Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
+    }
+
+    [Fact]
+    public async Task CreatePublishesCustomerCreated()
+    {
+        var customer = await CreateAsync("Ada", "ada@example.com");
+
+        var published = Assert.Single(_events.Events);
+        Assert.Equal(Topics.Customers, published.Destination);
+        Assert.Equal(EventTypes.CustomerCreated, published.EventType);
+        Assert.Equal(customer.Id, Assert.IsType<CustomerEvent>(published.Payload).CustomerId);
+    }
+
+    [Fact]
+    public async Task UpdatePublishesCustomerUpdated()
+    {
+        var customer = await CreateAsync("Ada", "ada@example.com");
+        await SendAsync(HttpMethod.Put, $"/customers/{customer.Id}", "customers.write", new { name = "Ada L." });
+
+        Assert.Equal(EventTypes.CustomerUpdated, _events.Events[^1].EventType);
+        Assert.Equal("Ada L.", Assert.IsType<CustomerEvent>(_events.Events[^1].Payload).Name);
+    }
+
+    [Fact]
+    public async Task BrokerFailureDoesNotFailTheRequest()
+    {
+        _events.Fail = true;
+        var response = await SendAsync(HttpMethod.Post, "/customers", "customers.write", new { name = "Ada", email = "ada@example.com" });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
     }
 
     private async Task<Customer> CreateAsync(string name, string email)

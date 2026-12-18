@@ -1,10 +1,10 @@
-# Internal only: reached through Service Bus (Sprint 6+), never through the ingress.
+# Internal only: reached through Service Bus (integration-queue), never through the ingress.
 image:
   repository: hub/integration-service
 entra:
   enabled: false
-workloadIdentity:
-  enabled: false
+serviceBus:
+  enabled: true
 autoscaling:
   minReplicas: 1
   maxReplicas: 3

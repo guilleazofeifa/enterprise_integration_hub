@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Net;
 using Hub.Common.Security;
+using Hub.Messaging;
+using Hub.Messaging.Contracts;
 using Microsoft.Azure.Cosmos;
 
 namespace OrderService.Orders;
@@ -19,7 +21,8 @@ public static class OrderEndpoints
         return app;
     }
 
-    private static async Task<IResult> CreateAsync(CreateOrderRequest request, IOrderRepository repository, CancellationToken ct)
+    private static async Task<IResult> CreateAsync(
+        CreateOrderRequest request, IOrderRepository repository, IEventPublisher events, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         var errors = Validate(request.CustomerId, request.Amount);
         if (errors.Count > 0)
@@ -46,6 +49,7 @@ public static class OrderEndpoints
             return Results.Conflict(new { error = "An order with this id already exists; retry." });
         }
 
+        await events.TryPublishAsync(loggerFactory.CreateLogger("Orders"), Topics.Orders, EventTypes.OrderCreated, ToEvent(created), ct);
         return Results.Created($"/orders/{created.Id}?customerId={created.CustomerId}", created);
     }
 
@@ -70,7 +74,8 @@ public static class OrderEndpoints
         return Results.Ok(await repository.ListByCustomerAsync(customerId, ct));
     }
 
-    private static async Task<IResult> UpdateAsync(string id, UpdateOrderRequest request, IOrderRepository repository, CancellationToken ct)
+    private static async Task<IResult> UpdateAsync(
+        string id, UpdateOrderRequest request, IOrderRepository repository, IEventPublisher events, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.CustomerId))
         {
@@ -101,8 +106,28 @@ public static class OrderEndpoints
         };
 
         var stored = await repository.ReplaceAsync(updated, ct);
-        return stored is null ? Results.NotFound() : Results.Ok(stored);
+        if (stored is null)
+        {
+            return Results.NotFound();
+        }
+
+        await events.TryPublishAsync(loggerFactory.CreateLogger("Orders"), Topics.Orders, UpdateEventType(existing, stored), ToEvent(stored), ct);
+        return Results.Ok(stored);
     }
+
+    private static OrderEvent ToEvent(Order order) =>
+        new(order.Id, order.CustomerId, order.Status.ToString(), order.Amount, order.UpdatedAt);
+
+    /// <summary>A transition into a terminal status is its own event; anything else is a plain update.</summary>
+    private static string UpdateEventType(Order before, Order after) =>
+        before.Status == after.Status
+            ? EventTypes.OrderUpdated
+            : after.Status switch
+            {
+                OrderStatus.Completed => EventTypes.OrderCompleted,
+                OrderStatus.Failed => EventTypes.OrderFailed,
+                _ => EventTypes.OrderUpdated,
+            };
 
     private static Dictionary<string, string[]> Validate(string? customerId, decimal amount)
     {

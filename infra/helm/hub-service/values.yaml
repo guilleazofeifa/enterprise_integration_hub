@@ -7,6 +7,7 @@ global:
   audience: ""             # EIH API app (client) id: the JWT audience
   cosmosEndpoint: ""       # https://<account>.documents.azure.com:443/
   cosmosDatabase: hub
+  serviceBusNamespace: ""  # <name>.servicebus.windows.net (Bicep output serviceBusNamespace)
   ingressHost: ""          # host APIM calls; empty matches any host
 
 image:
@@ -33,6 +34,10 @@ entra:
 
 # Wire Cosmos DB access through Entra (Cosmos__*). Containers are provisioned by Bicep.
 cosmos:
+  enabled: false
+
+# Wire Service Bus access through Entra (ServiceBus__FullyQualifiedNamespace).
+serviceBus:
   enabled: false
 
 env: {}                    # extra plain environment variables

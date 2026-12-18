@@ -41,6 +41,7 @@ var aksName = 'aks-${namePrefix}-${environment}'
 var keyVaultName = take('kv-${namePrefix}-${environment}-${suffix}', 24)
 var cosmosName = take('cosmos-${namePrefix}-${environment}-${suffix}', 44)
 var lawName = 'law-${namePrefix}-${environment}'
+var serviceBusName = take('sb-${namePrefix}-${environment}-${suffix}', 50)
 
 // Built-in role definition ids.
 var acrPullRole = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
@@ -48,6 +49,9 @@ var keyVaultSecretsUserRole = '4633458b-17de-4789-ae69-9d1a8e7a4ba2'
 var aksRbacClusterAdminRole = 'b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b'
 var cosmosDataReaderRole = '00000000-0000-0000-0000-000000000001'
 var cosmosDataContributorRole = '00000000-0000-0000-0000-000000000002'
+// Verify with: az role definition list --name "Azure Service Bus Data Sender" --query [0].name
+var serviceBusDataSenderRole = '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
+var serviceBusDataReceiverRole = '4f6d3b9b-027b-4f4b-9227-6f0f6c4b3b6d'
 
 // PLAN.md section 10.
 var cosmosContainers = [
@@ -229,6 +233,86 @@ resource cosmosContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
   }
 ]
 
+// Service Bus (PLAN.md section 12). Standard tier: topics are not available on Basic.
+// Local (SAS) auth is disabled: services authenticate with their Workload ID.
+resource serviceBus 'Microsoft.ServiceBus/namespaces@2024-01-01' = {
+  name: serviceBusName
+  location: location
+  sku: {
+    name: 'Standard'
+    tier: 'Standard'
+  }
+  properties: {
+    disableLocalAuth: true
+    minimumTlsVersion: '1.2'
+  }
+}
+
+resource ordersTopic 'Microsoft.ServiceBus/namespaces/topics@2024-01-01' = {
+  parent: serviceBus
+  name: 'orders-topic'
+  properties: {
+    defaultMessageTimeToLive: 'P14D'
+    requiresDuplicateDetection: true
+    duplicateDetectionHistoryTimeWindow: 'PT10M'
+  }
+}
+
+resource customersTopic 'Microsoft.ServiceBus/namespaces/topics@2024-01-01' = {
+  parent: serviceBus
+  name: 'customers-topic'
+  properties: {
+    defaultMessageTimeToLive: 'P14D'
+    requiresDuplicateDetection: true
+    duplicateDetectionHistoryTimeWindow: 'PT10M'
+  }
+}
+
+// Queue Pattern: the main work queue. After maxDeliveryCount failed attempts a message moves to its
+// dead-letter sub-queue (integration-queue/$deadletterqueue, "integration-dlq" in the plan).
+resource integrationQueue 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {
+  parent: serviceBus
+  name: 'integration-queue'
+  properties: {
+    maxDeliveryCount: 5
+    lockDuration: 'PT1M'
+    deadLetteringOnMessageExpiration: true
+    defaultMessageTimeToLive: 'P14D'
+  }
+}
+
+// Target of the Triggered Retry pattern (Sprint 8/10).
+resource retryQueue 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {
+  parent: serviceBus
+  name: 'retry-queue'
+  properties: {
+    maxDeliveryCount: 5
+    lockDuration: 'PT1M'
+    deadLetteringOnMessageExpiration: true
+    defaultMessageTimeToLive: 'P14D'
+  }
+}
+
+// Domain events flow topic -> subscription -> integration-queue (auto-forward), so the Integration Service
+// reads one queue and each topic can still gain more subscribers (the projection function, Sprint 6+).
+resource ordersToIntegration 'Microsoft.ServiceBus/namespaces/topics/subscriptions@2024-01-01' = {
+  parent: ordersTopic
+  name: 'integration'
+  properties: {
+    forwardTo: integrationQueue.name
+    maxDeliveryCount: 5
+  }
+}
+
+resource customersToIntegration 'Microsoft.ServiceBus/namespaces/topics/subscriptions@2024-01-01' = {
+  parent: customersTopic
+  name: 'integration'
+  properties: {
+    forwardTo: integrationQueue.name
+    maxDeliveryCount: 5
+  }
+}
+
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = [
   for name in serviceNames: {
     name: 'id-${namePrefix}-${environment}-${name}'
@@ -274,6 +358,37 @@ resource keyVaultSecretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01
   }
 ]
 
+// Least privilege: publishers may only send to their own topic; the consumer only receives from its queue.
+resource ordersSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(ordersTopic.id, 'order-service', serviceBusDataSenderRole)
+  scope: ordersTopic
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', serviceBusDataSenderRole)
+    principalId: identity[indexOf(serviceNames, 'order-service')].properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource customersSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(customersTopic.id, 'customer-service', serviceBusDataSenderRole)
+  scope: customersTopic
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', serviceBusDataSenderRole)
+    principalId: identity[indexOf(serviceNames, 'customer-service')].properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource integrationReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(integrationQueue.id, 'integration-service', serviceBusDataReceiverRole)
+  scope: integrationQueue
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', serviceBusDataReceiverRole)
+    principalId: identity[indexOf(serviceNames, 'integration-service')].properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 output acrName string = acr.name
 output acrLoginServer string = acr.properties.loginServer
 output aksName string = aks.name
@@ -281,6 +396,7 @@ output oidcIssuerUrl string = aks.properties.oidcIssuerProfile.issuerURL
 output keyVaultName string = keyVault.name
 output cosmosEndpoint string = cosmos.properties.documentEndpoint
 output cosmosDatabase string = cosmosDatabase
+output serviceBusNamespace string = '${serviceBus.name}.servicebus.windows.net'
 @description('Pass as serviceAccount.clientId for each Helm release.')
 output identityClientIds object = {
   'order-service': identity[indexOf(serviceNames, 'order-service')].properties.clientId
