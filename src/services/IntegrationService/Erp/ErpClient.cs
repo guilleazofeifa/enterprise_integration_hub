@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using Hub.Common;
+using Polly.CircuitBreaker;
+using Polly.Timeout;
 
 namespace IntegrationService.Erp;
 
@@ -8,7 +10,17 @@ namespace IntegrationService.Erp;
 public sealed record ErpOrderRequest(string CustomerId, string Status, decimal Amount, DateTimeOffset OccurredAt);
 
 /// <summary>The ERP is unreachable, slow or failing: retrying later may succeed (Sprint 8 adds backoff and a circuit breaker).</summary>
-public sealed class TransientIntegrationException(string message, Exception? inner = null) : Exception(message, inner);
+public class TransientIntegrationException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>
+/// The circuit breaker is open: the ERP has been failing, so calls fail fast without touching it. Callers should wait
+/// <see cref="RetryAfter"/> instead of burning delivery attempts on a dependency known to be down.
+/// </summary>
+public sealed class CircuitOpenException(TimeSpan retryAfter, Exception? inner = null)
+    : TransientIntegrationException($"ERP circuit is open; retry in {retryAfter.TotalSeconds:0}s.", inner)
+{
+    public TimeSpan RetryAfter { get; } = retryAfter;
+}
 
 /// <summary>The request can never succeed as sent (invalid payload, unknown event type): retrying is pointless, so it is dead-lettered.</summary>
 public sealed class PermanentIntegrationException(string message, Exception? inner = null) : Exception(message, inner);
@@ -19,7 +31,7 @@ public interface IErpClient
     Task SyncOrderAsync(string orderId, ErpOrderRequest request, string correlationId, CancellationToken ct);
 }
 
-public sealed class ErpClient(IHttpClientFactory httpClientFactory) : IErpClient
+public sealed class ErpClient(IHttpClientFactory httpClientFactory, ErpResilienceOptions resilience) : IErpClient
 {
     public const string HttpClientName = "erp";
 
@@ -47,6 +59,15 @@ public sealed class ErpClient(IHttpClientFactory httpClientFactory) : IErpClient
         try
         {
             response = await client.SendAsync(message, ct);
+        }
+        catch (BrokenCircuitException e)
+        {
+            // The circuit stays open for BreakDuration, then lets one probe call through.
+            throw new CircuitOpenException(resilience.BreakDuration, e);
+        }
+        catch (TimeoutRejectedException e)
+        {
+            throw new TransientIntegrationException("ERP request timed out.", e);
         }
         catch (HttpRequestException e)
         {

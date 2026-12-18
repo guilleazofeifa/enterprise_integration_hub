@@ -8,7 +8,8 @@ namespace IntegrationService.Messaging;
 /// <summary>Queue Pattern consumer: reads <c>integration-queue</c> and hands each message to <see cref="IIntegrationHandler"/>.</summary>
 public sealed partial class IntegrationQueueConsumer(
     ServiceBusSettings settings,
-    IIntegrationHandler handler,
+    ResilientMessageProcessor messageProcessor,
+    ErpResilienceOptions resilience,
     ILogger<IntegrationQueueConsumer> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -17,6 +18,8 @@ public sealed partial class IntegrationQueueConsumer(
         await using var processor = client.CreateProcessor(Queues.Integration, new ServiceBusProcessorOptions
         {
             MaxConcurrentCalls = 4,
+            // Held messages (open ERP circuit) keep their lock for the whole pause budget; see ResilientMessageProcessor.
+            MaxAutoLockRenewalDuration = resilience.MaxHoldDuration(ResilientMessageProcessor.CircuitWaitLimit),
             // The handler succeeding completes the message; throwing abandons it (redelivery, then DLQ).
             AutoCompleteMessages = true,
             ReceiveMode = ServiceBusReceiveMode.PeekLock,
@@ -60,7 +63,7 @@ public sealed partial class IntegrationQueueConsumer(
         {
             try
             {
-                await handler.HandleAsync(integrationMessage, args.CancellationToken);
+                await messageProcessor.ProcessAsync(integrationMessage, args.CancellationToken);
             }
             catch (TransientIntegrationException e)
             {
