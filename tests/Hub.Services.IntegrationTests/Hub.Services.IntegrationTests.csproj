@@ -26,6 +26,7 @@
     <ProjectReference Include="../../src/services/QueryService/QueryService.csproj" Aliases="QuerySvc" />
     <ProjectReference Include="../../src/services/IntegrationService/IntegrationService.csproj" Aliases="IntegrationSvc" />
     <ProjectReference Include="../../src/mocks/ErpMock/ErpMock.csproj" Aliases="ErpMockSvc" />
+    <ProjectReference Include="../../src/functions/FileProcessingFunction/FileProcessingFunction.csproj" Aliases="FileFn" />
     <ProjectReference Include="../../src/functions/CallbackFunction/CallbackFunction.csproj" Aliases="CallbackFn" />
   </ItemGroup>
 </Project>
