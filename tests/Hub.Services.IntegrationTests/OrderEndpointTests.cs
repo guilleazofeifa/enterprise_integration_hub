@@ -310,7 +310,7 @@ public sealed class OrderEndpointTests : IDisposable
             SigningCredentials = new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256),
         });
 
-    private sealed class InMemoryOrderRepository(RecordingEventPublisher relay) : IOrderRepository
+    internal sealed class InMemoryOrderRepository(RecordingEventPublisher relay) : IOrderRepository
     {
         private readonly ConcurrentDictionary<(string CustomerId, string Id), Order> _orders = new();
 

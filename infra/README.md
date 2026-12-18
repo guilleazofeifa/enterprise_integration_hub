@@ -145,3 +145,15 @@ After the ingress has a public address, register it as the backend and apply the
 az deployment group create -g <apim-rg> -f infra/aks/apim-backend.bicep -p apimName=<apim> `
   ingressBaseUrl=https://<ingress-host> entraTenantId=<tenant> entraApiAudience=<eih-api-client-id> spaOrigin=https://<spa-host>
 ```
+
+## Callback Function (Sprint 10)
+`src/functions/CallbackFunction` receives signed ERP webhooks and forwards them to the Order Service (ADR-006).
+- Settings: `Callback__SigningSecret` (>= 32 chars, Key Vault reference in Azure), optional `Callback__PreviousSigningSecret`
+  during rotation, `OrderService__BaseUrl`, `OrderService__Audience` (the EIH API identifier URI, e.g. `api://...`).
+  See `local.settings.json.example`; the real `local.settings.json` is git-ignored.
+- Access: the function authenticates to the Order Service with its managed identity, which needs the `Operator` app role of the
+  EIH API (`appRoleAssignmentRequired` is on). With the Azure CLI, assign it to the identity's service principal via
+  `POST /servicePrincipals/{apiSpId}/appRoleAssignedTo` (same call `setup-entra.ps1` uses for the signed-in user).
+- Local test: run the ERP mock with `Callback__Url` and `Callback__SigningSecret`, then
+  `POST /erp/orders/{id}/callback {"status":"Completed"}`.
+- Not yet provisioned in Bicep.
