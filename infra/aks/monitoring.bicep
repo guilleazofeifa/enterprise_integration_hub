@@ -25,7 +25,7 @@ param erpLatencyThresholdMs int = 2000
 param apiErrorRatePercent int = 5
 
 var monitoringReaderRole = '43d0d8ad-25c7-4714-9337-8ba259a9fe05'
-var logAnalyticsReaderRole = '73c42c96-874c-492b-b04b-76a2f7e6de8e'
+var logAnalyticsReaderRole = '73c42c96-874c-492b-b04d-ab87d138a893'
 
 resource serviceBus 'Microsoft.ServiceBus/namespaces@2024-01-01' existing = {
   name: serviceBusName

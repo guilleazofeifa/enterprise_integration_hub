@@ -26,7 +26,7 @@ param notificationEmail string
 param escalationEmail string
 
 // Verify with: az role definition list --name "Azure Service Bus Data Receiver" --query [0].name
-var serviceBusDataReceiverRole = '4f6d3b9b-027b-4f4b-9227-6f0f6c4b3b6d'
+var serviceBusDataReceiverRole = '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0'
 
 resource serviceBus 'Microsoft.ServiceBus/namespaces@2024-01-01' existing = {
   name: serviceBusName
