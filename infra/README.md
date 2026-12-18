@@ -51,6 +51,30 @@ Customer Service --CustomerCreated/Updated---------------> customers-topic --/  
   Transactional Outbox (Sprint 9) closes it; consumers must be idempotent (also Sprint 9), since delivery is
   at-least-once.
 
+## Integration Service and ERP Mock (Sprint 7)
+
+```text
+integration-queue --> Integration Service --PUT /erp/orders/{id}  (X-Correlation-Id)--> ERP (mock in dev)
+                         |
+                         +-- transient failure (any non-success except the below, timeout, unreachable) -> abandon -> redelivered,
+                         |                                                              dead-lettered after 5 tries
+                         +-- permanent failure (ERP 400/413/415/422, invalid payload, unknown event type) -> dead-lettered immediately
+```
+
+- **Idempotent and order-safe**: order events are mirrored with `PUT /erp/orders/{orderId}` carrying `occurredAt`; the ERP ignores writes older than the state it holds, so a redelivered or out-of-order event can never roll an order back. Redelivery and replays
+  change nothing (the mock only bumps its revision when the payload actually changes).
+- **Retry vs dead-letter**: only "this request is wrong" answers (400, 413, 415, 422) are permanent. 401/403/404/409/423 and every
+  5xx are retried, so a credential or routing problem upstream does not dead-letter the queue in bulk.
+- `Erp:BaseUrl` may carry a path prefix (`https://gw/erp/v1/`); it is preserved.
+- **Customer events** are consumed and skipped: the CRM adapter has no sprint yet.
+- **ERP Mock** (`src/mocks/ErpMock`, release `erp-mock`): in-memory orders plus fault injection for the resilience
+  sprints: `PUT /erp/_faults {"failureRate":0.5,"latencyMs":200,"failureStatus":503}` (`GET` reads it back; the
+  `Faults` configuration section sets the initial value). It has no authentication: keep it ClusterIP-only and out of production.
+- **Configuration**: `Erp:BaseUrl` selects the ERP adapter; without it the Integration Service only logs events.
+  Locally the development settings point at the mock on `http://localhost:5049`.
+- **Sprint 8** attaches retry with exponential backoff and a circuit breaker to the named `erp` HttpClient.
+- The reasoning behind the retry/dead-letter rules and the ordering guard is in `docs/adr/ADR-003-integration-reliability-rules.md`.
+
 ## Deploy (dev)
 
 ```powershell
@@ -82,6 +106,15 @@ foreach ($svc in 'order-service','customer-service','query-service','integration
     --set global.cosmosEndpoint=$((Get-Content outputs.json | ConvertFrom-Json).cosmosEndpoint.value) `
     --set image.tag=dev --set serviceAccount.clientId=$($ids.$svc)
 }
+```
+
+Dev/QA only: the ERP mock (the Integration Service points at `http://erp-mock`; use `-n hub` and no `serviceAccount.clientId`).
+
+```powershell
+az acr build -r $acr -t hub/erp-mock:dev -f infra/docker/Dockerfile --build-arg PROJECT=src/mocks/ErpMock .
+helm upgrade --install erp-mock infra/helm/hub-service -n hub `
+  -f infra/helm/values/dev.yaml -f infra/helm/values/erp-mock.yaml `
+  --set global.imageRegistry=$(az acr show -n $acr --query loginServer -o tsv) --set image.tag=dev
 ```
 
 `values/dev.yaml` deliberately omits the registry and Cosmos endpoint (they carry a generated suffix); pass them with `--set` from the

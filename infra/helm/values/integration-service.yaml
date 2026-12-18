@@ -5,6 +5,9 @@ entra:
   enabled: false
 serviceBus:
   enabled: true
+env:
+  # In-cluster ERP mock (release "erp-mock"). Point at the real ERP gateway in staging/prod.
+  Erp__BaseUrl: http://erp-mock
 autoscaling:
   minReplicas: 1
   maxReplicas: 3
