@@ -1,0 +1,265 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "$connections": {
+      "defaultValue": {},
+      "type": "Object"
+    },
+    "teamsWebhookUrl": {
+      "type": "SecureString"
+    },
+    "notificationEmail": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "When_a_failure_event_arrives": {
+      "type": "ApiConnection",
+      "recurrence": {
+        "frequency": "Minute",
+        "interval": 1
+      },
+      "inputs": {
+        "host": {
+          "connection": {
+            "name": "@parameters('$connections')['servicebus']['connectionId']"
+          }
+        },
+        "method": "get",
+        "path": "/@{encodeURIComponent(encodeURIComponent('integration-failures'))}/subscriptions/@{encodeURIComponent('error-notification')}/messages/head/peek",
+        "queries": {
+          "subscriptionType": "Main",
+          "sessionId": "None"
+        }
+      }
+    }
+  },
+  "actions": {
+    "Parse_event": {
+      "type": "ParseJson",
+      "runAfter": {},
+      "inputs": {
+        "content": "@base64ToString(triggerBody()?['ContentData'])",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "failureId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "eventType": {
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            },
+            "orderId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "deliveryCount": {
+              "type": "integer"
+            },
+            "correlationId": {
+              "type": "string"
+            },
+            "occurredAt": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "Post_to_Teams": {
+      "type": "Http",
+      "runAfter": {
+        "Parse_event": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "method": "POST",
+        "uri": "@parameters('teamsWebhookUrl')",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "type": "message",
+          "attachments": [
+            {
+              "contentType": "application/vnd.microsoft.card.adaptive",
+              "content": {
+                "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                "type": "AdaptiveCard",
+                "version": "1.4",
+                "body": [
+                  {
+                    "type": "TextBlock",
+                    "size": "Medium",
+                    "weight": "Bolder",
+                    "color": "Attention",
+                    "text": "Integration failure: @{body('Parse_event')?['eventType']}"
+                  },
+                  {
+                    "type": "FactSet",
+                    "facts": [
+                      {
+                        "title": "Outcome",
+                        "value": "@{body('Parse_event')?['kind']}"
+                      },
+                      {
+                        "title": "Order",
+                        "value": "@{coalesce(body('Parse_event')?['orderId'], 'n/a')}"
+                      },
+                      {
+                        "title": "Message",
+                        "value": "@{body('Parse_event')?['messageId']}"
+                      },
+                      {
+                        "title": "Correlation",
+                        "value": "@{body('Parse_event')?['correlationId']}"
+                      },
+                      {
+                        "title": "Delivery attempts",
+                        "value": "@{body('Parse_event')?['deliveryCount']}"
+                      },
+                      {
+                        "title": "When",
+                        "value": "@{body('Parse_event')?['occurredAt']}"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "TextBlock",
+                    "wrap": true,
+                    "text": "@{body('Parse_event')?['reason']}"
+                  },
+                  {
+                    "type": "TextBlock",
+                    "wrap": true,
+                    "isSubtle": true,
+                    "text": "The message is in integration-queue's dead-letter queue. Inspect it, fix the cause, then replay it."
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "retryPolicy": {
+          "type": "exponential",
+          "count": 4,
+          "interval": "PT10S",
+          "minimumInterval": "PT5S",
+          "maximumInterval": "PT1M"
+        }
+      }
+    },
+    "Send_email": {
+      "type": "ApiConnection",
+      "runAfter": {
+        "Parse_event": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "host": {
+          "connection": {
+            "name": "@parameters('$connections')['office365']['connectionId']"
+          }
+        },
+        "method": "post",
+        "path": "/v2/Mail",
+        "body": {
+          "To": "@parameters('notificationEmail')",
+          "Subject": "[Integration Hub] @{body('Parse_event')?['kind']}: @{body('Parse_event')?['eventType']} (@{coalesce(body('Parse_event')?['orderId'], body('Parse_event')?['messageId'])})",
+          "Body": "<p><b>@{body('Parse_event')?['eventType']}</b> ended in the dead-letter queue (@{body('Parse_event')?['kind']}).</p><ul><li>Order: @{coalesce(body('Parse_event')?['orderId'], 'n/a')}</li><li>Message id: @{body('Parse_event')?['messageId']}</li><li>Correlation id: @{body('Parse_event')?['correlationId']}</li><li>Delivery attempts: @{body('Parse_event')?['deliveryCount']}</li><li>When: @{body('Parse_event')?['occurredAt']}</li></ul><p>Reason: @{body('Parse_event')?['reason']}</p>",
+          "Importance": "Normal"
+        },
+        "retryPolicy": {
+          "type": "exponential",
+          "count": 4,
+          "interval": "PT10S",
+          "minimumInterval": "PT5S",
+          "maximumInterval": "PT1M"
+        }
+      }
+    },
+    "If_any_channel_delivered": {
+      "type": "If",
+      "runAfter": {
+        "Post_to_Teams": [
+          "Succeeded",
+          "Failed",
+          "TimedOut",
+          "Skipped"
+        ],
+        "Send_email": [
+          "Succeeded",
+          "Failed",
+          "TimedOut",
+          "Skipped"
+        ]
+      },
+      "expression": {
+        "or": [
+          {
+            "equals": [
+              "@actions('Post_to_Teams')?['status']",
+              "Succeeded"
+            ]
+          },
+          {
+            "equals": [
+              "@actions('Send_email')?['status']",
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      "actions": {
+        "Complete_the_message": {
+          "type": "ApiConnection",
+          "runAfter": {},
+          "inputs": {
+            "host": {
+              "connection": {
+                "name": "@parameters('$connections')['servicebus']['connectionId']"
+              }
+            },
+            "method": "delete",
+            "path": "/@{encodeURIComponent(encodeURIComponent('integration-failures'))}/subscriptions/@{encodeURIComponent('error-notification')}/messages/complete",
+            "queries": {
+              "lockToken": "@triggerBody()?['LockToken']",
+              "sessionId": "",
+              "subscriptionType": "Main"
+            }
+          }
+        }
+      },
+      "else": {
+        "actions": {
+          "Leave_for_redelivery": {
+            "type": "Terminate",
+            "runAfter": {},
+            "inputs": {
+              "runStatus": "Failed",
+              "runError": {
+                "code": "NotDelivered",
+                "message": "Neither Teams nor email accepted the notification; the message is left for redelivery."
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "outputs": {}
+}

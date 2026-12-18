@@ -7,6 +7,23 @@
 
 targetScope = 'resourceGroup'
 
+type logicAppsSettings = {
+  @description('Teams Workflows webhook URL for the operations channel (a secret: pass it from Key Vault with getSecret).')
+  @secure()
+  @minLength(1)
+  teamsWebhookUrl: string
+
+  @description('Recipient of failure notifications (a team mailbox or distribution list).')
+  @minLength(3)
+  notificationEmail: string
+
+  @description('Recipient of escalations (the operations on-call mailbox).')
+  @minLength(3)
+  escalationEmail: string
+}
+
+var deployLogicApps = logicApps != null
+
 @description('Short environment name, used in resource names.')
 @allowed(['dev', 'qa', 'staging', 'prod'])
 param environment string = 'dev'
@@ -34,6 +51,10 @@ param nodeMaxCount int = 3
 
 @description('Entra object id granted "Azure Kubernetes Service RBAC Cluster Admin" (local accounts are disabled). Empty to skip.')
 param clusterAdminPrincipalId string = ''
+
+@description('Settings for the Error Notification and Escalation Logic Apps. Leave unset to not deploy them (and not create the integration-failures topic); when set, every value is required and validated before anything is deployed.')
+param logicApps logicAppsSettings?
+
 
 var suffix = uniqueString(resourceGroup().id)
 var acrName = take('acr${namePrefix}${environment}${suffix}', 50)
@@ -279,7 +300,8 @@ resource integrationQueue 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = 
   name: 'integration-queue'
   properties: {
     maxDeliveryCount: 5
-    lockDuration: 'PT1M'
+    // Longer than the workflow's delivery retries (about 3 minutes), so the lock is still held when the message is completed.
+    lockDuration: 'PT5M'
     deadLetteringOnMessageExpiration: true
     defaultMessageTimeToLive: 'P14D'
   }
@@ -291,7 +313,8 @@ resource retryQueue 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {
   name: 'retry-queue'
   properties: {
     maxDeliveryCount: 5
-    lockDuration: 'PT1M'
+    // Longer than the workflow's delivery retries (about 3 minutes), so the lock is still held when the message is completed.
+    lockDuration: 'PT5M'
     deadLetteringOnMessageExpiration: true
     defaultMessageTimeToLive: 'P14D'
   }
@@ -314,6 +337,61 @@ resource customersToIntegration 'Microsoft.ServiceBus/namespaces/topics/subscrip
   properties: {
     forwardTo: integrationQueue.name
     maxDeliveryCount: 5
+  }
+}
+
+// Failure notifications (Sprint 12), only when logicApps is set: the Integration Service publishes IntegrationFailed (a message ended in the dead-letter queue)
+// and IntegrationEscalated (failures keep happening). Each Logic App reads its own subscription, selected by the eventType property.
+resource integrationFailuresTopic 'Microsoft.ServiceBus/namespaces/topics@2024-01-01' = if (deployLogicApps) {
+  parent: serviceBus
+  name: 'integration-failures'
+  properties: {
+    defaultMessageTimeToLive: 'P7D'
+    requiresDuplicateDetection: false
+  }
+}
+
+resource errorNotificationSubscription 'Microsoft.ServiceBus/namespaces/topics/subscriptions@2024-01-01' = if (deployLogicApps) {
+  parent: integrationFailuresTopic
+  name: 'error-notification'
+  properties: {
+    maxDeliveryCount: 10
+    // Longer than the workflow's delivery retries (about 3 minutes), so the lock is still held when the message is completed.
+    lockDuration: 'PT5M'
+    deadLetteringOnMessageExpiration: true
+  }
+}
+
+resource errorNotificationFilter 'Microsoft.ServiceBus/namespaces/topics/subscriptions/rules@2024-01-01' = if (deployLogicApps) {
+  parent: errorNotificationSubscription
+  name: '$Default'
+  properties: {
+    filterType: 'SqlFilter'
+    sqlFilter: {
+      sqlExpression: 'eventType = \'IntegrationFailed\''
+    }
+  }
+}
+
+resource escalationSubscription 'Microsoft.ServiceBus/namespaces/topics/subscriptions@2024-01-01' = if (deployLogicApps) {
+  parent: integrationFailuresTopic
+  name: 'escalation'
+  properties: {
+    maxDeliveryCount: 10
+    // Longer than the workflow's delivery retries (about 3 minutes), so the lock is still held when the message is completed.
+    lockDuration: 'PT5M'
+    deadLetteringOnMessageExpiration: true
+  }
+}
+
+resource escalationFilter 'Microsoft.ServiceBus/namespaces/topics/subscriptions/rules@2024-01-01' = if (deployLogicApps) {
+  parent: escalationSubscription
+  name: '$Default'
+  properties: {
+    filterType: 'SqlFilter'
+    sqlFilter: {
+      sqlExpression: 'eventType = \'IntegrationEscalated\''
+    }
   }
 }
 
@@ -390,6 +468,34 @@ resource integrationReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', serviceBusDataReceiverRole)
     principalId: identity[indexOf(serviceNames, 'integration-service')].properties.principalId
     principalType: 'ServicePrincipal'
+  }
+}
+
+// The Integration Service announces failures; it may only send to this topic.
+resource integrationFailuresSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (deployLogicApps) {
+  name: guid(integrationFailuresTopic.id, 'integration-service', serviceBusDataSenderRole)
+  scope: integrationFailuresTopic
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', serviceBusDataSenderRole)
+    principalId: identity[indexOf(serviceNames, 'integration-service')].properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+module logicAppsModule 'logic-apps.bicep' = if (deployLogicApps) {
+  name: 'logic-apps'
+  dependsOn: [
+    errorNotificationFilter
+    escalationFilter
+  ]
+  params: {
+    location: location
+    namePrefix: namePrefix
+    environment: environment
+    serviceBusName: serviceBus.name
+    teamsWebhookUrl: logicApps!.teamsWebhookUrl
+    notificationEmail: logicApps!.notificationEmail
+    escalationEmail: logicApps!.escalationEmail
   }
 }
 
