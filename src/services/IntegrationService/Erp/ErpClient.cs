@@ -32,7 +32,7 @@ public interface IErpClient
     Task SyncOrderAsync(string orderId, ErpOrderRequest request, string correlationId, CancellationToken ct);
 }
 
-public sealed class ErpClient(IHttpClientFactory httpClientFactory, ErpResilienceOptions resilience) : IErpClient
+public sealed class ErpClient(IHttpClientFactory httpClientFactory, ErpResilienceOptions resilience, ErpCircuitState? circuit = null) : IErpClient
 {
     public const string HttpClientName = "erp";
 
@@ -46,6 +46,18 @@ public sealed class ErpClient(IHttpClientFactory httpClientFactory, ErpResilienc
         HttpStatusCode.UnsupportedMediaType,
         HttpStatusCode.UnprocessableEntity,
     ];
+
+    /// <summary>
+    /// How long until the breaker lets a probe through: what is left of the break, not a whole new one (a message arriving with 2 s left must
+    /// not wait 30 s and spend one of its few pauses). Never longer than BreakDuration, and a short floor so it is not retried in a tight loop.
+    /// </summary>
+    private TimeSpan RetryAfterOf()
+    {
+        var remaining = circuit?.Remaining ?? resilience.BreakDuration;
+        return TimeSpan.FromTicks(Math.Min(resilience.BreakDuration.Ticks, Math.Max(MinimumRetryAfter.Ticks, remaining.Ticks)));
+    }
+
+    private static readonly TimeSpan MinimumRetryAfter = TimeSpan.FromSeconds(1);
 
     public async Task SyncOrderAsync(string orderId, ErpOrderRequest request, string correlationId, CancellationToken ct)
     {
@@ -64,8 +76,8 @@ public sealed class ErpClient(IHttpClientFactory httpClientFactory, ErpResilienc
         }
         catch (BrokenCircuitException e)
         {
-            // The circuit stays open for BreakDuration, then lets one probe call through.
-            throw new CircuitOpenException(resilience.BreakDuration, e);
+            // The circuit stays open for BreakDuration from when it opened, then lets one probe call through.
+            throw new CircuitOpenException(RetryAfterOf(), e);
         }
         catch (TimeoutRejectedException e)
         {

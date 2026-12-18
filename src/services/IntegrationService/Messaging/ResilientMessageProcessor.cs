@@ -20,7 +20,6 @@ public sealed partial class ResilientMessageProcessor(IIntegrationHandler handle
             try
             {
                 await handler.HandleAsync(message, ct);
-                gate.MarkHealthy();
                 return;
             }
             catch (CircuitOpenException e) when (waits < CircuitWaitLimit)

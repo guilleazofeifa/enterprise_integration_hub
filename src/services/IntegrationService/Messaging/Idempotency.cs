@@ -62,8 +62,43 @@ public sealed partial class IdempotentIntegrationHandler(IIntegrationHandler inn
             throw;
         }
 
-        await store.CompleteAsync(message.MessageId, ct);
+        await CompleteAsync(message);
     }
+
+    /// <summary>
+    /// The handler already succeeded (the ERP has the order). Failing the message now because the bookkeeping write failed would redeliver
+    /// it into its own "processing" claim until the broker dead-letters work that is done, with a false alert. So retry briefly, and if the
+    /// store stays down log it and carry on: the claim expires, and a replay is harmless because the ERP upsert is idempotent.
+    /// </summary>
+    private async Task CompleteAsync(IntegrationMessage message)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await store.CompleteAsync(message.MessageId, CancellationToken.None);
+                return;
+            }
+#pragma warning disable CA1031 // Bookkeeping must not fail a message that was handled.
+            catch (Exception e)
+#pragma warning restore CA1031
+            {
+                if (attempt >= CompleteAttempts)
+                {
+                    LogCompleteFailed(e, message.EventType, message.MessageId);
+                    return;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(CompleteRetryDelayMs * attempt), CancellationToken.None);
+            }
+        }
+    }
+
+    private const int CompleteAttempts = 3;
+    private const int CompleteRetryDelayMs = 100;
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Handled {EventType} (message {MessageId}) but could not record it as completed; a redelivery will repeat the (idempotent) work.")]
+    private partial void LogCompleteFailed(Exception exception, string eventType, string messageId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Ignoring already processed {EventType} (message {MessageId}).")]
     private partial void LogDuplicate(string eventType, string messageId);
@@ -107,16 +142,30 @@ public sealed class CosmosProcessedMessageStore : IProcessedMessageStore
     /// How long a claim blocks others if its owner crashed. Longer than the longest a message can legitimately be held
     /// (lock renewal budget, see <c>ErpResilienceOptions.MaxHoldDuration</c>).
     /// </summary>
-    public static readonly TimeSpan ClaimLease = TimeSpan.FromMinutes(30);
+    public static readonly TimeSpan MinimumClaimLease = TimeSpan.FromMinutes(30);
 
+    /// <summary>
+    /// A handler must not outlive its claim, or a redelivery could claim the same message while it is still calling the ERP. So the lease is the
+    /// longest a message can be held (<see cref="ErpResilienceOptions.MaxHoldDuration"/>), plus the time it may queue behind the probation
+    /// probes of the other concurrent handlers, plus a margin; never less than <see cref="MinimumClaimLease"/>.
+    /// </summary>
+    public static TimeSpan ClaimLeaseFor(ErpResilienceOptions options) =>
+        TimeSpan.FromTicks(Math.Max(
+            MinimumClaimLease.Ticks,
+            (options.MaxHoldDuration(ResilientMessageProcessor.CircuitWaitLimit)
+                + options.WorstCaseCallDuration * IntegrationQueueConsumer.MaxConcurrentCalls
+                + TimeSpan.FromMinutes(5)).Ticks));
+
+    private readonly TimeSpan _claimLease;
     private readonly CosmosClient _client;
     private readonly string _database;
     private readonly bool _createResources;
     private readonly Lazy<Task<Container>> _container;
 
-    public CosmosProcessedMessageStore(CosmosClient client, IOptions<CosmosSettings> settings)
+    public CosmosProcessedMessageStore(CosmosClient client, IOptions<CosmosSettings> settings, ErpResilienceOptions resilience)
     {
         _client = client;
+        _claimLease = ClaimLeaseFor(resilience);
         _database = settings.Value.Database;
         _createResources = settings.Value.CreateResources;
         _container = new Lazy<Task<Container>>(EnsureContainerAsync);
@@ -127,7 +176,7 @@ public sealed class CosmosProcessedMessageStore : IProcessedMessageStore
         var container = await _container.Value;
         try
         {
-            await container.CreateItemAsync(Entry(messageId, "processing", ClaimLease), new PartitionKey(messageId), cancellationToken: ct);
+            await container.CreateItemAsync(Entry(messageId, "processing", _claimLease), new PartitionKey(messageId), cancellationToken: ct);
             return ClaimResult.Claimed;
         }
         catch (CosmosException e) when (e.StatusCode == HttpStatusCode.Conflict)

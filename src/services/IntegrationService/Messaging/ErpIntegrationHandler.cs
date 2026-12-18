@@ -9,7 +9,7 @@ namespace IntegrationService.Messaging;
 /// ERP integration: every order event is mirrored to the ERP with an idempotent upsert, so redelivery (Service Bus is
 /// at-least-once) and out-of-band replays are harmless. Customer events are for the CRM adapter, which does not exist yet.
 /// </summary>
-public sealed partial class ErpIntegrationHandler(IErpClient erp, ILogger<ErpIntegrationHandler> logger) : IIntegrationHandler
+public sealed partial class ErpIntegrationHandler(IErpClient erp, ProcessingGate gate, ILogger<ErpIntegrationHandler> logger) : IIntegrationHandler
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -19,7 +19,7 @@ public sealed partial class ErpIntegrationHandler(IErpClient erp, ILogger<ErpInt
         {
             case EventTypes.OrderCreated or EventTypes.OrderUpdated or EventTypes.OrderCompleted or EventTypes.OrderFailed:
                 var order = Parse(message);
-                await erp.SyncOrderAsync(order.OrderId, new ErpOrderRequest(order.CustomerId, order.Status, order.Amount, order.OccurredAt), message.CorrelationId, ct);
+                await SyncAsync(order, message.CorrelationId, ct);
                 LogSynced(message.EventType, order.OrderId, message.CorrelationId);
                 break;
 
@@ -31,6 +31,25 @@ public sealed partial class ErpIntegrationHandler(IErpClient erp, ILogger<ErpInt
                 // A producer/consumer contract mismatch: park it for a human instead of silently dropping the event.
                 throw new PermanentIntegrationException($"Unknown event type {message.EventType} (message {message.MessageId}).");
         }
+    }
+
+    /// <summary>
+    /// The only place that knows whether the ERP really answered. A reply, even a rejection (permanent 4xx), proves it is reachable, so the
+    /// gate may leave probation. A duplicate that never reaches the ERP, or a failure before the call, proves nothing and must not.
+    /// </summary>
+    private async Task SyncAsync(OrderEvent order, string correlationId, CancellationToken ct)
+    {
+        try
+        {
+            await erp.SyncOrderAsync(order.OrderId, new ErpOrderRequest(order.CustomerId, order.Status, order.Amount, order.OccurredAt), correlationId, ct);
+        }
+        catch (PermanentIntegrationException)
+        {
+            gate.MarkHealthy();
+            throw;
+        }
+
+        gate.MarkHealthy();
     }
 
     private static OrderEvent Parse(IntegrationMessage message)

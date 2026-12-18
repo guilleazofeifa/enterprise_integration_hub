@@ -14,7 +14,7 @@ public sealed record ParsedFile(IReadOnlyList<ParsedRow> Rows, IReadOnlyList<Row
 
 /// <summary>
 /// Reads the legacy system's order file: UTF-8 CSV with a header containing <c>orderId,customerId,status,amount</c> and optionally
-/// <c>occurredAt</c> (ISO 8601 with an offset; the file's modification time is used when absent). Lines end with CRLF, LF or CR. Quoted fields are supported. Bad rows are
+/// <c>occurredAt</c> (ISO 8601 with an offset; the file's modification time is used when absent). Lines end with CRLF, LF or CR. Quoted fields (commas, doubled quotes) are supported; a line break inside quotes is not: a record is one physical line, so such a row is reported as malformed on each of its lines. Bad rows are
 /// reported and skipped; they never stop the good ones.
 /// </summary>
 public static partial class OrderFileParser

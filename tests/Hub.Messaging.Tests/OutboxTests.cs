@@ -168,7 +168,7 @@ public class OutboxRelayTests
 
         var count = await Relay(source, publisher).RelayOnceAsync(CancellationToken.None);
 
-        Assert.Equal(2, count);
+        Assert.Equal(0, count); // published but not cleared: not "done", so the running relay backs off instead of looping
         Assert.Equal(["a", "b"], publisher.Sent);
     }
 
@@ -236,5 +236,75 @@ public class OutboxDocumentsTests
         var thing = OutboxDocuments.FromDocument<Thing>(document, WithETag);
 
         Assert.Equal("v7", thing.ETag);
+    }
+}
+
+public class OutboxRelayBackoffTests
+{
+    private sealed class Source(bool contended = false, bool throwOnComplete = false) : IOutboxSource
+    {
+        public Task<IReadOnlyList<PendingOutbox>> GetPendingAsync(int limit, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<PendingOutbox>>([new PendingOutbox("ORD-1", "CUS-1", "e1", [new OutboxEvent("a", Topics.Orders, "OrderCreated", "c", DateTimeOffset.UnixEpoch, JsonSerializer.SerializeToElement(new { }))])]);
+
+        public Task<bool> CompleteAsync(PendingOutbox p, IReadOnlyCollection<string> publishedIds, CancellationToken ct) =>
+            throwOnComplete ? throw new InvalidOperationException("cosmos 429") : Task.FromResult(!contended);
+    }
+
+    private sealed class Publisher : IEventPublisher
+    {
+        public bool Fail { get; set; }
+
+        public Task PublishAsync<T>(string destination, string eventType, T payload, CancellationToken ct) => Task.CompletedTask;
+
+        public Task PublishStoredAsync(OutboxEvent e, CancellationToken ct) => Fail ? throw new InvalidOperationException("broker down") : Task.CompletedTask;
+    }
+
+    private static OutboxRelay Relay(IOutboxSource source, IEventPublisher publisher) =>
+        new(source, publisher, new OutboxRelayOptions(), NullLogger<OutboxRelay>.Instance);
+
+    [Fact]
+    public async Task EventsThatWerePublishedButNotClearedDoNotCountAsDoneSoTheRelayBacksOff()
+    {
+        var contended = await Relay(new Source(contended: true), new Publisher()).RelayPassAsync(CancellationToken.None);
+        var broken = await Relay(new Source(throwOnComplete: true), new Publisher()).RelayPassAsync(CancellationToken.None);
+
+        Assert.Equal(new RelayPass(0, true), contended);
+        Assert.Equal(new RelayPass(0, true), broken);
+    }
+
+    [Fact]
+    public async Task APublishFailureAlsoMakesTheRelayBackOff() =>
+        Assert.Equal(new RelayPass(0, true), await Relay(new Source(), new Publisher { Fail = true }).RelayPassAsync(CancellationToken.None));
+
+    [Fact]
+    public async Task AFullyCleanPassKeepsDraining() =>
+        Assert.Equal(new RelayPass(1, false), await Relay(new Source(), new Publisher()).RelayPassAsync(CancellationToken.None));
+
+    [Fact]
+    public async Task TheRunningRelayDoesNotRepublishInATightLoopWhenClearingKeepsFailing()
+    {
+        var publisher = new CountingPublisher();
+        var relay = new OutboxRelay(new Source(throwOnComplete: true), publisher, new OutboxRelayOptions { PollInterval = TimeSpan.FromMilliseconds(200) }, NullLogger<OutboxRelay>.Instance);
+
+        await relay.StartAsync(CancellationToken.None);
+        await Task.Delay(700);
+        await relay.StopAsync(CancellationToken.None);
+
+        Assert.InRange(publisher.Sent, 1, 6); // one pass per poll interval (about 4), not thousands
+    }
+
+    private sealed class CountingPublisher : IEventPublisher
+    {
+        private int _sent;
+
+        public int Sent => Volatile.Read(ref _sent);
+
+        public Task PublishAsync<T>(string destination, string eventType, T payload, CancellationToken ct) => Task.CompletedTask;
+
+        public Task PublishStoredAsync(OutboxEvent e, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _sent);
+            return Task.CompletedTask;
+        }
     }
 }

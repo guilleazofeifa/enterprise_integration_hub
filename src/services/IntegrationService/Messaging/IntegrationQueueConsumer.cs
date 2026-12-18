@@ -17,12 +17,15 @@ public sealed partial class IntegrationQueueConsumer(
     NotificationDispatcher notifications,
     ILogger<IntegrationQueueConsumer> logger) : BackgroundService
 {
+    /// <summary>Handlers running at once; the idempotency claim lease allows for this many queueing behind each other.</summary>
+    public const int MaxConcurrentCalls = 4;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await using var client = settings.CreateClient();
         await using var processor = client.CreateProcessor(Queues.Integration, new ServiceBusProcessorOptions
         {
-            MaxConcurrentCalls = 4,
+            MaxConcurrentCalls = MaxConcurrentCalls,
             // Held messages (open ERP circuit) keep their lock for the whole pause budget; see ResilientMessageProcessor.
             MaxAutoLockRenewalDuration = resilience.MaxHoldDuration(ResilientMessageProcessor.CircuitWaitLimit),
             // The handler succeeding completes the message; throwing abandons it (redelivery, then DLQ).
