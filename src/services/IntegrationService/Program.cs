@@ -2,6 +2,7 @@ using Hub.Common.Persistence;
 using Hub.Messaging;
 using IntegrationService.Erp;
 using IntegrationService.Messaging;
+using IntegrationService.Notifications;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -38,6 +39,16 @@ else
 }
 
 builder.Services.AddSingleton(TimeProvider.System);
+
+var notifications = builder.Configuration.GetSection(NotificationOptions.SectionName).Get<NotificationOptions>() ?? new NotificationOptions();
+notifications.Validate();
+builder.Services.AddSingleton(notifications);
+// Failure notifications are published to Service Bus (a logging no-op without a broker).
+builder.Services.AddHubMessaging(builder.Configuration);
+builder.Services.AddSingleton<FailureTracker>();
+builder.Services.AddSingleton<FailureNotifier>();
+builder.Services.AddSingleton<NotificationDispatcher>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<NotificationDispatcher>());
 builder.Services.AddSingleton<ProcessingGate>();
 builder.Services.AddSingleton<ResilientMessageProcessor>();
 

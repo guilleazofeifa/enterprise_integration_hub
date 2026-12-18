@@ -2,6 +2,7 @@ using Azure.Messaging.ServiceBus;
 using Hub.Common;
 using Hub.Messaging;
 using IntegrationService.Erp;
+using IntegrationService.Notifications;
 
 namespace IntegrationService.Messaging;
 
@@ -10,6 +11,8 @@ public sealed partial class IntegrationQueueConsumer(
     ServiceBusSettings settings,
     ResilientMessageProcessor messageProcessor,
     ErpResilienceOptions resilience,
+    FailureNotifier notifier,
+    NotificationDispatcher notifications,
     ILogger<IntegrationQueueConsumer> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -69,6 +72,8 @@ public sealed partial class IntegrationQueueConsumer(
             {
                 // Rethrow so the message is abandoned and redelivered; log which event, and how close it is to the DLQ.
                 LogRetrying(e, integrationMessage.EventType, integrationMessage.MessageId, integrationMessage.DeliveryCount);
+                // Queued, not awaited: the message lock must never wait on a notification (see NotificationDispatcher).
+                notifications.Enqueue(ct => notifier.OnTransientFailureAsync(integrationMessage, e, ct));
                 throw;
             }
             catch (PermanentIntegrationException e)
@@ -76,6 +81,15 @@ public sealed partial class IntegrationQueueConsumer(
                 // Retrying cannot help: park it for inspection right away instead of burning the delivery attempts.
                 LogDeadLettered(e, integrationMessage.EventType, integrationMessage.MessageId);
                 await args.DeadLetterMessageAsync(message, "PermanentFailure", e.Message, args.CancellationToken);
+                notifications.Enqueue(ct => notifier.OnPermanentFailureAsync(integrationMessage, e, ct));
+            }
+#pragma warning disable CA1031 // Anything else (a store outage, a bug) is retried by the broker like a transient failure, and must be announced the same way.
+            catch (Exception e) when (e is not OperationCanceledException)
+#pragma warning restore CA1031
+            {
+                LogRetrying(e, integrationMessage.EventType, integrationMessage.MessageId, integrationMessage.DeliveryCount);
+                notifications.Enqueue(ct => notifier.OnTransientFailureAsync(integrationMessage, e, ct));
+                throw;
             }
         }
     }

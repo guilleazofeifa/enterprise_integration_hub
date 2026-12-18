@@ -5,6 +5,9 @@ public static class Topics
 {
     public const string Orders = "orders-topic";
     public const string Customers = "customers-topic";
+
+    /// <summary>Failure notifications and escalations; read by the Logic Apps (subscriptions filter on the event type).</summary>
+    public const string IntegrationFailures = "integration-failures";
 }
 
 public static class Queues
@@ -21,6 +24,8 @@ public static class EventTypes
     public const string OrderFailed = "OrderFailed";
     public const string CustomerCreated = "CustomerCreated";
     public const string CustomerUpdated = "CustomerUpdated";
+    public const string IntegrationFailed = "IntegrationFailed";
+    public const string IntegrationEscalated = "IntegrationEscalated";
 }
 
 /// <summary>Application property names carried on every message.</summary>

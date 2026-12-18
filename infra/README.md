@@ -167,3 +167,19 @@ order events on `integration-queue`; results and the archived original go to `ou
 - Local test: run the ERP mock with `Callback__Url` and `Callback__SigningSecret`, then
   `POST /erp/orders/{id}/callback {"status":"Completed"}`.
 - Not yet provisioned in Bicep.
+
+## Failure notification and escalation (Sprint 12)
+Dead-lettered integration messages and failure bursts are announced on the `integration-failures` topic and picked up by two Logic
+Apps (Teams + email). See ADR-008. Deployed by `main.bicep` when the `logicApps` parameter is set (all three members required).
+1. Create an incoming webhook in the operations Teams channel (Workflows > "Post to a channel when a webhook request is received")
+   and store its URL in Key Vault; pass it as `logicApps.teamsWebhookUrl` (use a `getSecret` reference in the `.bicepparam`, never plain text).
+2. Set `param logicApps = { teamsWebhookUrl: ..., notificationEmail: ..., escalationEmail: ... }` in the `.bicepparam` and deploy. Then set
+   `Notifications__Enabled=true` on the Integration Service (it is off by default: without the topic there is nothing to publish to).
+3. **Manual, once:** authorize the Office 365 connection (Portal > API Connections > `office365-...` > Edit API connection >
+   Authorize > Save). Until then the email actions fail; the Teams post still works (the two actions run in parallel).
+4. Smoke test: send a message to topic `integration-failures` with application property `eventType = IntegrationFailed` and a body
+   shaped like `IntegrationFailureEvent` (camelCase JSON); check Teams, email and the run history of
+   `logic-<prefix>-<env>-error-notification`. Use `IntegrationEscalated` + `IntegrationEscalationEvent` for the escalation flow.
+- Tuning without redeploying the workflows: `Notifications__EscalationThreshold` (distinct messages), `__EscalationWindow`, `__EscalationCooldown`,
+  `__MaxDeliveryCount` (must equal the queue's `maxDeliveryCount`, 5) on the Integration Service.
+- The Integration Service identity gets Data Sender on the topic; each Logic App identity gets Data Receiver on its own subscription.
