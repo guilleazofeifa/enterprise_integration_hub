@@ -1,0 +1,17 @@
+# Keeps dependencies current with small, reviewable pull requests (the CI workflow tests each one).
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+    groups:
+      # OpenTelemetry packages must move together (ADR-009).
+      opentelemetry:
+        patterns: ["OpenTelemetry*", "Azure.Monitor.OpenTelemetry*"]
+  - package-ecosystem: docker
+    directory: /infra/docker
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
