@@ -1,5 +1,6 @@
 using Azure.Storage.Blobs;
 using FileProcessingFunction.Spool;
+using Hub.Common.Observability;
 using Hub.Common.Security;
 using Hub.Messaging;
 using Microsoft.Azure.Functions.Worker.Builder;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 var builder = FunctionsApplication.CreateBuilder(args);
+builder.Services.AddHubObservability(builder.Configuration, "file-processing-function");
 
 var options = builder.Configuration.GetSection(SpoolOptions.SectionName).Get<SpoolOptions>() ?? new SpoolOptions();
 options.Validate();

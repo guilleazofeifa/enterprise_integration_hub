@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using Azure.Messaging.ServiceBus;
 using Hub.Common;
+using Hub.Common.Observability;
 using Hub.Messaging;
 using IntegrationService.Erp;
 using IntegrationService.Notifications;
@@ -62,16 +64,27 @@ public sealed partial class IntegrationQueueConsumer(
             message.DeliveryCount,
             message.Body);
 
+        // Child of the Service Bus SDK's process span, so the trace continues from the publisher through the queue to the ERP call.
+        using var activity = HubTelemetry.Source.StartActivity("integration.handle", ActivityKind.Consumer);
+        activity?.SetTag(HubTelemetry.CorrelationTag, integrationMessage.CorrelationId);
+        activity?.SetTag("messaging.message.id", integrationMessage.MessageId);
+        activity?.SetTag("hub.event_type", integrationMessage.EventType);
+        activity?.SetTag("messaging.delivery_count", integrationMessage.DeliveryCount);
+        var started = Stopwatch.GetTimestamp();
+
         using (logger.BeginScope(new Dictionary<string, object> { ["CorrelationId"] = integrationMessage.CorrelationId }))
         {
             try
             {
                 await messageProcessor.ProcessAsync(integrationMessage, args.CancellationToken);
+                IntegrationMetrics.Record(integrationMessage.EventType, IntegrationMetrics.Completed, Stopwatch.GetElapsedTime(started));
             }
             catch (TransientIntegrationException e)
             {
                 // Rethrow so the message is abandoned and redelivered; log which event, and how close it is to the DLQ.
                 LogRetrying(e, integrationMessage.EventType, integrationMessage.MessageId, integrationMessage.DeliveryCount);
+                activity?.SetStatus(ActivityStatusCode.Error, e.Message);
+                IntegrationMetrics.Record(integrationMessage.EventType, IntegrationMetrics.Retried, Stopwatch.GetElapsedTime(started));
                 // Queued, not awaited: the message lock must never wait on a notification (see NotificationDispatcher).
                 notifications.Enqueue(ct => notifier.OnTransientFailureAsync(integrationMessage, e, ct));
                 throw;
@@ -79,7 +92,10 @@ public sealed partial class IntegrationQueueConsumer(
             catch (PermanentIntegrationException e)
             {
                 // Retrying cannot help: park it for inspection right away instead of burning the delivery attempts.
+                var handled = Stopwatch.GetElapsedTime(started); // handling time only, not the settlement call below
                 LogDeadLettered(e, integrationMessage.EventType, integrationMessage.MessageId);
+                IntegrationMetrics.Record(integrationMessage.EventType, IntegrationMetrics.DeadLettered, handled);
+                activity?.SetStatus(ActivityStatusCode.Error, e.Message);
                 await args.DeadLetterMessageAsync(message, "PermanentFailure", e.Message, args.CancellationToken);
                 notifications.Enqueue(ct => notifier.OnPermanentFailureAsync(integrationMessage, e, ct));
             }
@@ -88,6 +104,8 @@ public sealed partial class IntegrationQueueConsumer(
 #pragma warning restore CA1031
             {
                 LogRetrying(e, integrationMessage.EventType, integrationMessage.MessageId, integrationMessage.DeliveryCount);
+                IntegrationMetrics.Record(integrationMessage.EventType, IntegrationMetrics.Error, Stopwatch.GetElapsedTime(started));
+                activity?.SetStatus(ActivityStatusCode.Error, e.Message);
                 notifications.Enqueue(ct => notifier.OnTransientFailureAsync(integrationMessage, e, ct));
                 throw;
             }

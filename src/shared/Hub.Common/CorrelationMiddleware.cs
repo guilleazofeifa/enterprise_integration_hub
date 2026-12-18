@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Hub.Common.Observability;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -42,6 +44,7 @@ internal sealed class CorrelationMiddleware(RequestDelegate next, ILogger<Correl
     {
         var id = CorrelationId.Resolve(context.Request.Headers[CorrelationId.HeaderName].FirstOrDefault());
         context.Items[ItemKey] = id;
+        Activity.Current?.SetTag(HubTelemetry.CorrelationTag, id); // the request span: a support ticket's id finds the trace
         context.Response.OnStarting(() =>
         {
             context.Response.Headers[CorrelationId.HeaderName] = id;

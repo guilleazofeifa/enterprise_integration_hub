@@ -8,6 +8,7 @@ global:
   cosmosEndpoint: ""       # https://<account>.documents.azure.com:443/
   cosmosDatabase: hub
   serviceBusNamespace: ""  # <name>.servicebus.windows.net (Bicep output serviceBusNamespace)
+  appInsightsConnectionString: ""  # Bicep output appInsightsConnectionString; empty turns Azure Monitor export off
   ingressHost: ""          # host APIM calls; empty matches any host
 
 image:

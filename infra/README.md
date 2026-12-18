@@ -183,3 +183,13 @@ Apps (Teams + email). See ADR-008. Deployed by `main.bicep` when the `logicApps`
 - Tuning without redeploying the workflows: `Notifications__EscalationThreshold` (distinct messages), `__EscalationWindow`, `__EscalationCooldown`,
   `__MaxDeliveryCount` (must equal the queue's `maxDeliveryCount`, 5) on the Integration Service.
 - The Integration Service identity gets Data Sender on the topic; each Logic App identity gets Data Receiver on its own subscription.
+
+## Observability (Sprint 13)
+See ADR-009. Every service exports traces, metrics and logs with OpenTelemetry.
+- **Azure:** `main.bicep` creates a workspace-based Application Insights (`appInsightsConnectionString` output, key auth disabled) and grants
+  each service identity Monitoring Metrics Publisher. Pass the output to Helm: `--set global.appInsightsConnectionString=<value>`.
+- **Locally:** set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example the .NET Aspire dashboard or Jaeger on `http://localhost:4317`), or
+  `Observability__ApplicationInsightsConnectionString` together with `Observability__UseEntraAuthentication=false` for a dev resource that
+  still allows keys. With neither set nothing is exported.
+- **Find one request:** search traces for the `hub.correlation_id` tag (the `X-Correlation-Id` the caller got back).
+- **Tuning:** `Observability__SamplingRatio` (0..1, default 1).

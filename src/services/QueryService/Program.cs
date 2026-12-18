@@ -1,10 +1,12 @@
 using System.Security.Claims;
 using Hub.Common.Health;
 using Hub.Common.Persistence;
+using Hub.Common.Observability;
 using Hub.Common.Security;
 using QueryService.Queries;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddHubObservability(builder.Configuration, "query-service");
 
 builder.Services.AddHubSecurity(builder.Configuration);
 builder.Services.AddHubCosmos(builder.Configuration);
