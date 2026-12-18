@@ -1,5 +1,8 @@
 <Solution>
   <Folder Name="/src/" />
+  <Folder Name="/src/functions/">
+    <Project Path="src/functions/CallbackFunction/CallbackFunction.csproj" />
+  </Folder>
   <Folder Name="/src/mocks/">
     <Project Path="src/mocks/ErpMock/ErpMock.csproj" />
   </Folder>

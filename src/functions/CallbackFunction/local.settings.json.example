@@ -1,0 +1,11 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+    "Callback__SigningSecret": "change-me-to-a-random-value-of-32+-chars",
+    "OrderService__BaseUrl": "http://localhost:5100",
+    "OrderService__Audience": "",
+    "OrderService__AllowAnonymous": "true"
+  }
+}

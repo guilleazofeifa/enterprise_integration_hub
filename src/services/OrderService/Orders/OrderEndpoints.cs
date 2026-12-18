@@ -97,6 +97,13 @@ public static class OrderEndpoints
 
         if (existing.IsTerminal)
         {
+            // Repeating the status the order already has is a no-op, not an error: webhooks and retries deliver the same update
+            // more than once. Nothing is written and no event is emitted.
+            if (request.Status == existing.Status && request.Amount is null)
+            {
+                return Results.Ok(existing);
+            }
+
             return Results.Conflict(new { error = $"Order is {existing.Status} and can no longer change." });
         }
 
