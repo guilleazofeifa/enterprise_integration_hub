@@ -565,3 +565,14 @@ public partial class LogicAppDefinitionTests
 
     private static Regex FieldReference(string parse) => new($@"body\('{parse}'\)\?\['([^']+)'\]");
 }
+
+public class IntegrationMetricsTests
+{
+    [Theory]
+    [InlineData("OrderCreated", "OrderCreated")]
+    [InlineData("CustomerUpdated", "CustomerUpdated")]
+    [InlineData("order-4711-created", "other")]
+    [InlineData("", "other")]
+    public void EventTypeTagsAreBoundedByAKnownList(string eventType, string expected) =>
+        Assert.Equal(expected, IntegrationSvc::IntegrationService.Messaging.IntegrationMetrics.TagFor(eventType));
+}

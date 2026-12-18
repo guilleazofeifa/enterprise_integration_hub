@@ -68,6 +68,7 @@ var serviceBusName = take('sb-${namePrefix}-${environment}-${suffix}', 50)
 var acrPullRole = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 var keyVaultSecretsUserRole = '4633458b-17de-4789-ae69-9d1a8e7a4ba2'
 var aksRbacClusterAdminRole = 'b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b'
+var monitoringMetricsPublisherRole = '3913510d-42f4-4e42-8a64-420c390055eb'
 var cosmosDataReaderRole = '00000000-0000-0000-0000-000000000001'
 var cosmosDataContributorRole = '00000000-0000-0000-0000-000000000002'
 // Verify with: az role definition list --name "Azure Service Bus Data Sender" --query [0].name
@@ -114,6 +115,33 @@ resource law 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
     retentionInDays: 30
   }
 }
+
+
+// Application Insights (Sprint 13), workspace-based so traces, requests, dependencies and exceptions land in the same Log Analytics
+// workspace as Container Insights. Local (key) authentication is off: services send telemetry with their workload identity.
+resource appInsights 'Microsoft.Insights/components@2020-02-02' = {
+  name: 'appi-${namePrefix}-${environment}'
+  location: location
+  kind: 'web'
+  properties: {
+    Application_Type: 'web'
+    WorkspaceResourceId: law.id
+    DisableLocalAuth: true
+    RetentionInDays: 30
+  }
+}
+
+resource telemetryPublishers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for name in serviceNames: {
+    name: guid(appInsights.id, name, monitoringMetricsPublisherRole)
+    scope: appInsights
+    properties: {
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', monitoringMetricsPublisherRole)
+      principalId: identity[indexOf(serviceNames, name)].properties.principalId
+      principalType: 'ServicePrincipal'
+    }
+  }
+]
 
 resource acr 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   name: acrName
@@ -507,6 +535,8 @@ output keyVaultName string = keyVault.name
 output cosmosEndpoint string = cosmos.properties.documentEndpoint
 output cosmosDatabase string = cosmosDatabase
 output serviceBusNamespace string = '${serviceBus.name}.servicebus.windows.net'
+@description('Pass as global.appInsightsConnectionString (it is not a secret: access needs the Monitoring Metrics Publisher role).')
+output appInsightsConnectionString string = appInsights.properties.ConnectionString
 @description('Pass as serviceAccount.clientId for each Helm release.')
 output identityClientIds object = {
   'order-service': identity[indexOf(serviceNames, 'order-service')].properties.clientId

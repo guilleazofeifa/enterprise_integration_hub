@@ -1,6 +1,8 @@
 using ErpMock.Erp;
+using Hub.Common.Observability;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddHubObservability(builder.Configuration, "erp-mock");
 
 builder.Services.AddSingleton<ErpStore>();
 builder.Services.AddHttpClient();

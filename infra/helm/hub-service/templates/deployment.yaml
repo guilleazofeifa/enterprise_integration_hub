@@ -62,6 +62,10 @@ spec:
             - name: ServiceBus__FullyQualifiedNamespace
               value: {{ required "global.serviceBusNamespace is required when serviceBus.enabled" .Values.global.serviceBusNamespace | quote }}
             {{- end }}
+            {{- if .Values.global.appInsightsConnectionString }}
+            - name: APPLICATIONINSIGHTS_CONNECTION_STRING
+              value: {{ .Values.global.appInsightsConnectionString | quote }}
+            {{- end }}
             {{- range $name, $value := .Values.env }}
             - name: {{ $name }}
               value: {{ $value | quote }}

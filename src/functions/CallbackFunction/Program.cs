@@ -1,5 +1,6 @@
 using Azure.Core;
 using CallbackFunction.Callbacks;
+using Hub.Common.Observability;
 using Hub.Common.Security;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Builder;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 var builder = FunctionsApplication.CreateBuilder(args);
+builder.Services.AddHubObservability(builder.Configuration, "callback-function");
 builder.ConfigureFunctionsWebApplication();
 
 var options = builder.Configuration.GetSection(CallbackOptions.SectionName).Get<CallbackOptions>() ?? new CallbackOptions();

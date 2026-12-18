@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Hub.Common.Health;
 using Hub.Common.Persistence;
+using Hub.Common.Observability;
 using Hub.Common;
 using Hub.Common.Security;
 using Hub.Messaging;
@@ -8,6 +9,7 @@ using Hub.Messaging.Outbox;
 using OrderService.Orders;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddHubObservability(builder.Configuration, "order-service");
 
 builder.Services.AddHubSecurity(builder.Configuration);
 builder.Services.AddHubCosmos(builder.Configuration);

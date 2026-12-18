@@ -1,10 +1,12 @@
 using Hub.Common.Persistence;
+using Hub.Common.Observability;
 using Hub.Messaging;
 using IntegrationService.Erp;
 using IntegrationService.Messaging;
 using IntegrationService.Notifications;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddHubObservability(builder.Configuration, "integration-service");
 
 var resilience = builder.Configuration.GetSection(ErpResilienceOptions.SectionName).Get<ErpResilienceOptions>() ?? new ErpResilienceOptions();
 resilience.Validate();
