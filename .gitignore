@@ -7,3 +7,6 @@ local.settings.json
 TestResults/
 
 outputs.json
+
+# Editor settings
+.vscode/

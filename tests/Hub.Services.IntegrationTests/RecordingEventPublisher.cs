@@ -17,6 +17,9 @@ public sealed class RecordingEventPublisher : IEventPublisher
 
     public bool Fail { get; set; }
 
+    /// <summary>Makes <see cref="PublishStoredAsync"/> (the outbox/queue path) fail; <see cref="Fail"/> only affects direct publishing.</summary>
+    public bool FailStored { get; set; }
+
     public IReadOnlyList<Published> Events => [.. _published];
 
     public Task PublishAsync<T>(string destination, string eventType, T payload, CancellationToken ct)
@@ -32,6 +35,11 @@ public sealed class RecordingEventPublisher : IEventPublisher
 
     public Task PublishStoredAsync(OutboxEvent outboxEvent, CancellationToken ct)
     {
+        if (FailStored)
+        {
+            throw new InvalidOperationException("broker down");
+        }
+
         _published.Enqueue(new Published(outboxEvent.Destination, outboxEvent.EventType, outboxEvent.Payload, outboxEvent.Id, outboxEvent.CorrelationId));
         return Task.CompletedTask;
     }

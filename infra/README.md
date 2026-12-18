@@ -145,3 +145,15 @@ After the ingress has a public address, register it as the backend and apply the
 az deployment group create -g <apim-rg> -f infra/aks/apim-backend.bicep -p apimName=<apim> `
   ingressBaseUrl=https://<ingress-host> entraTenantId=<tenant> entraApiAudience=<eih-api-client-id> spaOrigin=https://<spa-host>
 ```
+
+## File Processing Function (Sprint 11)
+`src/functions/FileProcessingFunction` implements the Spool Pattern (ADR-007): CSV files dropped in the `incoming` container become
+order events on `integration-queue`; results and the archived original go to `outgoing`.
+- Settings: `IncomingStorage__serviceUri` (managed identity) or `IncomingStorage` (connection string, Azurite) for the trigger
+  and the store, `ServiceBus__FullyQualifiedNamespace` (or `ServiceBus__ConnectionString` locally), optional `Spool__MaxRows`,
+  `Spool__MaxFileBytes`. Example: `local.settings.json.example`.
+- Access: Storage Blob Data Owner on the storage account (read/delete `incoming`, write `outgoing`), Azure Service Bus Data Sender
+  on `integration-queue`.
+- Local test: `docker run -p 10000:10000 mcr.microsoft.com/azure-storage/azurite azurite-blob --blobHost 0.0.0.0`, then
+  `AZURITE_CONNECTION=UseDevelopmentStorage=true dotnet test` runs the Blob Storage test against it.
+- Not yet provisioned in Bicep.
