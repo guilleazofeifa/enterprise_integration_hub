@@ -85,6 +85,9 @@ public static class ErpServiceCollectionExtensions
     {
         options.Validate();
 
+        var circuit = new ErpCircuitState(TimeProvider.System);
+        services.AddSingleton(circuit);
+
         services.AddHttpClient(ErpClient.HttpClientName, client =>
             {
                 // Trailing slash so a path prefix (https://gw/erp/v1/) is preserved when requests use relative paths.
@@ -109,6 +112,11 @@ public static class ErpServiceCollectionExtensions
                     MinimumThroughput = options.MinimumThroughput,
                     SamplingDuration = options.SamplingDuration,
                     BreakDuration = options.BreakDuration,
+                    OnOpened = args =>
+                    {
+                        circuit.Opened(args.BreakDuration);
+                        return default;
+                    },
                 });
 
                 pipeline.AddTimeout(new HttpTimeoutStrategyOptions { Timeout = options.AttemptTimeout });
@@ -117,5 +125,26 @@ public static class ErpServiceCollectionExtensions
         services.TryAddSingleton(options);
         services.AddSingleton<IErpClient, ErpClient>();
         return services;
+    }
+}
+
+/// <summary>
+/// When the ERP circuit breaker will let its next probe through. Polly's rejection does not say how much of the break is left, so the
+/// breaker reports into this when it opens; waiting callers then pause for the time that is really left.
+/// </summary>
+public sealed class ErpCircuitState(TimeProvider time)
+{
+    private long _probeAtTicks;
+
+    public void Opened(TimeSpan breakDuration) => Volatile.Write(ref _probeAtTicks, time.GetUtcNow().Add(breakDuration).UtcTicks);
+
+    /// <summary>Time until the probe, or null when no opening was seen.</summary>
+    public TimeSpan? Remaining
+    {
+        get
+        {
+            var at = Volatile.Read(ref _probeAtTicks);
+            return at == 0 ? null : new TimeSpan(Math.Max(0, at - time.GetUtcNow().UtcTicks));
+        }
     }
 }

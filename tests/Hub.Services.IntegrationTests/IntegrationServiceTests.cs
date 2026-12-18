@@ -138,7 +138,7 @@ public sealed class ErpIntegrationHandlerTests : IDisposable
     public void Dispose() => _erpMock.Dispose();
 
     private ErpIntegrationHandler CreateHandler() =>
-        new(new ErpClient(new SingleClientFactory(_erpMock.CreateClient()), new ErpResilienceOptions()), NullLogger<ErpIntegrationHandler>.Instance);
+        new(new ErpClient(new SingleClientFactory(_erpMock.CreateClient()), new ErpResilienceOptions()), new ProcessingGate(TimeProvider.System), NullLogger<ErpIntegrationHandler>.Instance);
 
     private static IntegrationMessage Message(string eventType, object? body, string id = "m-1") =>
         new(id, eventType, "corr-1", 1, BinaryData.FromObjectAsJson(body, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
@@ -374,7 +374,7 @@ public class IdempotentIntegrationHandlerTests
         // The relay republishes with the same message id after a crash: the ERP must see one write.
         using var erpMock = new WebApplicationFactory<ErpMockSvc::Program>();
         var erp = new ErpClient(new SingleClientFactory(erpMock.CreateClient()), new ErpResilienceOptions());
-        var inner = new ErpIntegrationHandler(erp, NullLogger<ErpIntegrationHandler>.Instance);
+        var inner = new ErpIntegrationHandler(erp, new ProcessingGate(TimeProvider.System), NullLogger<ErpIntegrationHandler>.Instance);
         var handler = new IdempotentIntegrationHandler(inner, new InMemoryProcessedMessageStore(), NullLogger<IdempotentIntegrationHandler>.Instance);
         var body = BinaryData.FromObjectAsJson(new OrderEvent("ORD-1", "CUS-1", "Pending", 5m, DateTimeOffset.UnixEpoch), new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
         var message = new IntegrationMessage("outbox-1", EventTypes.OrderCreated, "c", 1, body);
@@ -386,4 +386,142 @@ public class IdempotentIntegrationHandlerTests
         var stored = await admin.GetFromJsonAsync<MockRecord>("/erp/orders/ORD-1");
         Assert.Equal(1, stored!.Revision);
     }
+}
+
+public class HardeningTests
+{
+    private sealed class FlakyStore(int completeFailures) : IProcessedMessageStore
+    {
+        private readonly InMemoryProcessedMessageStore _inner = new();
+        private int _failures = completeFailures;
+
+        public int CompleteCalls { get; private set; }
+
+        public Task<ClaimResult> TryClaimAsync(string messageId, CancellationToken ct) => _inner.TryClaimAsync(messageId, ct);
+
+        public Task ReleaseAsync(string messageId, CancellationToken ct) => _inner.ReleaseAsync(messageId, ct);
+
+        public Task CompleteAsync(string messageId, CancellationToken ct)
+        {
+            CompleteCalls++;
+            if (_failures-- > 0)
+            {
+                throw new InvalidOperationException("cosmos 429");
+            }
+
+            return _inner.CompleteAsync(messageId, ct);
+        }
+    }
+
+    private sealed class OkHandler : IIntegrationHandler
+    {
+        public int Calls { get; private set; }
+
+        public Task HandleAsync(IntegrationMessage message, CancellationToken ct)
+        {
+            Calls++;
+            return Task.CompletedTask;
+        }
+    }
+
+    private static IntegrationMessage Message(string id = "m-1") => new(id, "OrderCreated", "c", 1, BinaryData.FromString("{}"));
+
+    [Fact]
+    public async Task ABriefStoreFailureAfterTheWorkIsRetriedAndTheMessageStillSucceeds()
+    {
+        var store = new FlakyStore(completeFailures: 2);
+        var inner = new OkHandler();
+        var handler = new IdempotentIntegrationHandler(inner, store, NullLogger<IdempotentIntegrationHandler>.Instance);
+
+        await handler.HandleAsync(Message(), CancellationToken.None);
+        await handler.HandleAsync(Message(), CancellationToken.None); // now a recorded duplicate
+
+        Assert.Equal(1, inner.Calls);
+        Assert.Equal(3, store.CompleteCalls);
+    }
+
+    [Fact]
+    public async Task AStoreThatStaysDownNeverFailsAMessageThatWasAlreadyHandled()
+    {
+        var store = new FlakyStore(completeFailures: 100);
+        var inner = new OkHandler();
+        var handler = new IdempotentIntegrationHandler(inner, store, NullLogger<IdempotentIntegrationHandler>.Instance);
+
+        await handler.HandleAsync(Message(), CancellationToken.None); // must not throw: the ERP already has the order
+
+        Assert.Equal(1, inner.Calls);
+        Assert.Equal(3, store.CompleteCalls);
+    }
+
+    [Fact]
+    public void TheClaimLeaseAlwaysOutlastsTheLongestAHandlerCanBeHeld()
+    {
+        foreach (var options in new[]
+        {
+            new ErpResilienceOptions(),
+            new ErpResilienceOptions { BreakDuration = TimeSpan.FromMinutes(5) },
+            new ErpResilienceOptions { AttemptTimeout = TimeSpan.FromMinutes(2), MaxRetryAttempts = 6 },
+        })
+        {
+            var lease = CosmosProcessedMessageStore.ClaimLeaseFor(options);
+
+            Assert.True(lease >= CosmosProcessedMessageStore.MinimumClaimLease);
+            Assert.True(lease > options.MaxHoldDuration(ResilientMessageProcessor.CircuitWaitLimit) + options.WorstCaseCallDuration * IntegrationQueueConsumer.MaxConcurrentCalls);
+        }
+    }
+
+    private sealed class ScriptedErpClient(Exception? failure) : IErpClient
+    {
+        public Task SyncOrderAsync(string orderId, ErpOrderRequest request, string correlationId, CancellationToken ct) =>
+            failure is null ? Task.CompletedTask : Task.FromException(failure);
+    }
+
+    private static IntegrationMessage Order() => new(
+        "m-1", "OrderCreated", "c", 1,
+        BinaryData.FromString("""{"orderId":"ORD-1","customerId":"CUS-1","status":"Pending","amount":10,"occurredAt":"2026-01-01T00:00:00+00:00"}"""));
+
+    private static async Task<bool> ProbationAfterAsync(Exception? erpFailure, IntegrationMessage message, bool viaIdempotentDuplicate = false)
+    {
+        var gate = new ProcessingGate(TimeProvider.System);
+        gate.PauseFor(TimeSpan.FromMilliseconds(1));
+        IIntegrationHandler handler = new ErpIntegrationHandler(new ScriptedErpClient(erpFailure), gate, NullLogger<ErpIntegrationHandler>.Instance);
+        if (viaIdempotentDuplicate)
+        {
+            var store = new InMemoryProcessedMessageStore();
+            await store.TryClaimAsync(message.MessageId, CancellationToken.None);
+            await store.CompleteAsync(message.MessageId, CancellationToken.None); // already handled earlier
+            handler = new IdempotentIntegrationHandler(handler, store, NullLogger<IdempotentIntegrationHandler>.Instance);
+        }
+
+        try
+        {
+            await handler.HandleAsync(message, CancellationToken.None);
+        }
+        catch (Exception e) when (e is PermanentIntegrationException or TransientIntegrationException)
+        {
+            // expected for the failure cases
+        }
+
+        return gate.OnProbation;
+    }
+
+    [Fact]
+    public async Task AnErpCallThatSucceedsEndsProbation() =>
+        Assert.False(await ProbationAfterAsync(null, Order()));
+
+    [Fact]
+    public async Task AnErpAnswerThatRejectsTheOrderStillProvesTheErpIsUp() =>
+        Assert.False(await ProbationAfterAsync(new PermanentIntegrationException("rejected"), Order()));
+
+    [Fact]
+    public async Task AnErpFailureDoesNotEndProbation() =>
+        Assert.True(await ProbationAfterAsync(new TransientIntegrationException("503"), Order()));
+
+    [Fact]
+    public async Task ADuplicateThatNeverReachesTheErpDoesNotEndProbation() =>
+        Assert.True(await ProbationAfterAsync(null, Order(), viaIdempotentDuplicate: true));
+
+    [Fact]
+    public async Task AMessageRejectedBeforeTheErpIsCalledDoesNotEndProbation() =>
+        Assert.True(await ProbationAfterAsync(null, new IntegrationMessage("m-2", "OrderCreated", "c", 1, BinaryData.FromString("not json"))));
 }

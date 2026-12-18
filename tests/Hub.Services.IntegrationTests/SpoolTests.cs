@@ -124,6 +124,15 @@ public class OrderFileParserTests
     }
 
     [Fact]
+    public void ALineBreakInsideQuotesIsNotSupportedAndRejectsBothHalvesWithTheirPhysicalLineNumbers()
+    {
+        var file = Parse("orderId,customerId,status,amount\nORD-1,CUS-1,Pending,\"10.00\nnote\"\nORD-2,CUS-2,Pending,5\n");
+
+        Assert.Equal(["ORD-2"], file.Rows.Select(r => r.Order.OrderId));
+        Assert.Equal([2, 3], file.Errors.Select(e => e.Line)); // the torn row, on the lines it occupies
+    }
+
+    [Fact]
     public void QuotedCommasAndEscapedQuotesStayInsideTheField() =>
         Assert.Equal(["a,b", "say \"hi\"", "c"], OrderFileParser.SplitCsv("\"a,b\",\"say \"\"hi\"\"\",c"));
 }
@@ -321,7 +330,7 @@ public sealed class SpoolEndToEndTests : IDisposable
 
         var erp = new ErpClient(new SingleClientFactory(_erp.CreateClient()), new ErpResilienceOptions());
         var handler = new IdempotentIntegrationHandler(
-            new ErpIntegrationHandler(erp, NullLogger<ErpIntegrationHandler>.Instance), new InMemoryProcessedMessageStore(), NullLogger<IdempotentIntegrationHandler>.Instance);
+            new ErpIntegrationHandler(erp, new ProcessingGate(TimeProvider.System), NullLogger<ErpIntegrationHandler>.Instance), new InMemoryProcessedMessageStore(), NullLogger<IdempotentIntegrationHandler>.Instance);
 
         await DeliverAsync(queue, handler);
         await DeliverAsync(queue, handler); // the broker delivers at least once

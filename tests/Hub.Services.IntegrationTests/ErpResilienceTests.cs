@@ -154,8 +154,26 @@ public class ErpResilienceTests
 
         var open = await Assert.ThrowsAsync<CircuitOpenException>(() => SyncAsync(client));
 
-        Assert.Equal(TimeSpan.FromMilliseconds(500), open.RetryAfter);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), open.RetryAfter); // capped at BreakDuration (a fresh opening has all of it left)
         Assert.Equal(4, erp.Calls); // the open circuit never reached the ERP (4 failed attempts, then fail-fast)
+    }
+
+    [Fact]
+    public async Task AWaitingCallerIsToldWhatIsLeftOfTheBreakNotAWholeNewOne()
+    {
+        var erp = new ScriptedErp().Always(HttpStatusCode.ServiceUnavailable);
+        var client = CreateClient(Fast(o => { o.MaxRetryAttempts = 1; o.MinimumThroughput = 4; o.BreakDuration = TimeSpan.FromSeconds(4); }), erp);
+        for (var i = 0; i < 2; i++)
+        {
+            await Assert.ThrowsAsync<TransientIntegrationException>(() => SyncAsync(client));
+        }
+
+        var first = await Assert.ThrowsAsync<CircuitOpenException>(() => SyncAsync(client));
+        await Task.Delay(1500);
+        var later = await Assert.ThrowsAsync<CircuitOpenException>(() => SyncAsync(client));
+
+        Assert.True(first.RetryAfter > TimeSpan.FromSeconds(3), $"first: {first.RetryAfter}");
+        Assert.InRange(later.RetryAfter, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)); // about 2.5 s left, never a fresh 4 s
     }
 
     [Fact]

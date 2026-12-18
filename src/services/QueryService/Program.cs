@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Hub.Common;
 using Hub.Common.Health;
 using Hub.Common.Persistence;
 using Hub.Common.Observability;
@@ -23,6 +24,7 @@ if (app.Environment.IsDevelopment())
     app.UseCors("dev-spa");
 }
 
+app.UseHubCorrelation();
 app.UseAuthentication();
 app.UseAuthorization();
 

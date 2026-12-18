@@ -45,3 +45,9 @@ message (and pausing the whole consumer) spends no attempts, and messages that w
 - The circuit is per process. With several Integration Service replicas each opens its own circuit; sharing state is a
   possible future refinement, not needed for correctness.
 - The package is pinned (`Microsoft.Extensions.Http.Resilience` 10.11.1): the pipeline's defaults and validation are part of this design.
+
+## Hardening (Sprint 15 review)
+- **Probation ends only when the ERP really answered.** `ErpIntegrationHandler` marks the gate healthy after a successful call or after a permanent
+  rejection (the ERP replied). A duplicate that never reaches the ERP, or a message rejected before the call, no longer lifts probation.
+- **`CircuitOpenException.RetryAfter` is what is left of the break** (tracked from the breaker's `OnOpened`), floored at 1 s and capped at
+  `BreakDuration`, so a waiting message does not spend one of its pauses on a whole extra break.

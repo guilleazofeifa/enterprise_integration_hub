@@ -44,3 +44,12 @@ a transaction with the entity.
   `If-Match` fail without any other writer. The API ETag is now `v<version>`, bumped only by entity writes; the repository
   re-reads and retries when only the outbox changed. This also gives Orders the optimistic concurrency Customers already had
   (a concurrent update now returns 409 instead of silently overwriting).
+
+## Hardening (Sprint 15 review)
+- **Recording completion never fails a handled message.** After the handler succeeds, `CompleteAsync` is retried (3 attempts); if the store stays
+  down it is logged and the message still succeeds. Failing it would redeliver the message into its own "processing" claim until the broker
+  dead-lettered work that is done, with a false "retries exhausted" alert. A later replay is harmless because the ERP upsert is idempotent.
+- **The claim lease follows the resilience settings**: `ClaimLeaseFor` = longest hold (`MaxHoldDuration`) + the time a handler may queue behind
+  the probation probes of the other concurrent handlers + 5 minutes, never below 30 minutes, so a handler cannot outlive its claim.
+- **The relay backs off whenever anything fails.** A pass reports events published AND cleared; if any document failed to publish, failed to
+  clear or was contended, the relay waits the poll interval instead of immediately republishing the same events.

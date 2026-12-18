@@ -46,3 +46,19 @@ public class HealthEndpointTests
         response.EnsureSuccessStatusCode();
     }
 }
+
+public class CorrelationEchoTests
+{
+    [Fact]
+    public async Task QueryServiceEchoesTheCallersCorrelationIdLikeTheOtherServices()
+    {
+        using var factory = new WebApplicationFactory<QuerySvc::Program>();
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/health");
+        request.Headers.Add("X-Correlation-Id", "corr-abc-123");
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal("corr-abc-123", response.Headers.GetValues("X-Correlation-Id").Single());
+    }
+}

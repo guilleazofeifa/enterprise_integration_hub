@@ -23,6 +23,9 @@ public sealed class OutboxRelayOptions
     public int BatchSize { get; set; } = 50;
 }
 
+/// <summary>Outcome of one relay pass: events published and cleared, and whether any document failed or was contended.</summary>
+public readonly record struct RelayPass(int Cleared, bool AnyFailed);
+
 /// <summary>
 /// Publishes events recorded in the same write as the data change (Transactional Outbox, PLAN.md section 13). Delivery is
 /// at-least-once: a crash between publishing and clearing republishes with the same message id, which duplicate
@@ -34,10 +37,11 @@ public sealed partial class OutboxRelay(IOutboxSource source, IEventPublisher pu
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            var published = 0;
+            var worked = false;
             try
             {
-                published = await RelayOnceAsync(stoppingToken);
+                var pass = await RelayPassAsync(stoppingToken);
+                worked = pass.Cleared > 0 && !pass.AnyFailed;
             }
 #pragma warning disable CA1031 // The relay must survive any single failure (Cosmos, broker, credentials) and try again.
             catch (Exception e) when (e is not OperationCanceledException)
@@ -46,8 +50,9 @@ public sealed partial class OutboxRelay(IOutboxSource source, IEventPublisher pu
                 LogFailed(e);
             }
 
-            // Keep draining while there is work; sleep only when idle or failing.
-            if (published == 0)
+            // Keep draining while events are going out cleanly; sleep when idle OR when anything failed (to publish or to clear): a failing
+            // document must be retried after the poll interval, not in a tight loop that republishes the same events.
+            if (!worked)
             {
                 await Task.Delay(options.PollInterval, stoppingToken);
             }
@@ -58,10 +63,14 @@ public sealed partial class OutboxRelay(IOutboxSource source, IEventPublisher pu
     /// One pass. A document that cannot be published (rejected event, broker error) is logged and skipped so it cannot block the
     /// others; its unsent events stay pending and are retried on the next pass.
     /// </summary>
-    /// <returns>The number of events published in this pass.</returns>
-    public async Task<int> RelayOnceAsync(CancellationToken ct)
+    /// <returns>The number of events published AND cleared in this pass.</returns>
+    public async Task<int> RelayOnceAsync(CancellationToken ct) => (await RelayPassAsync(ct)).Cleared;
+
+    /// <summary>One pass, reporting both how much went out cleanly and whether anything failed (so the caller can back off).</summary>
+    public async Task<RelayPass> RelayPassAsync(CancellationToken ct)
     {
-        var total = 0;
+        var cleared = 0;
+        var anyFailed = false;
         foreach (var pending in await source.GetPendingAsync(options.BatchSize, ct))
         {
             var done = new List<string>();
@@ -78,6 +87,7 @@ public sealed partial class OutboxRelay(IOutboxSource source, IEventPublisher pu
 #pragma warning restore CA1031
             {
                 LogDocumentFailed(pending.DocumentId, e);
+                anyFailed = true;
             }
 
             // Clear what did go out even if a later event failed, so only the unsent tail is retried. A failure here only means
@@ -86,9 +96,14 @@ public sealed partial class OutboxRelay(IOutboxSource source, IEventPublisher pu
             {
                 try
                 {
-                    if (!await source.CompleteAsync(pending, done, ct))
+                    if (await source.CompleteAsync(pending, done, ct))
+                    {
+                        cleared += done.Count;
+                    }
+                    else
                     {
                         LogContended(pending.DocumentId);
+                        anyFailed = true;
                     }
                 }
 #pragma warning disable CA1031
@@ -96,13 +111,12 @@ public sealed partial class OutboxRelay(IOutboxSource source, IEventPublisher pu
 #pragma warning restore CA1031
                 {
                     LogClearFailed(pending.DocumentId, e);
+                    anyFailed = true;
                 }
             }
-
-            total += done.Count;
         }
 
-        return total;
+        return new RelayPass(cleared, anyFailed);
     }
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Outbox document {DocumentId} could not be fully published; its remaining events stay pending.")]
