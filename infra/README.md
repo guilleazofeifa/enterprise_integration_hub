@@ -19,7 +19,7 @@ infra/
   service account `system:serviceaccount:<namespace>:<service>`. Cosmos DB has account keys disabled; the
   services authenticate with Entra (`Cosmos__Endpoint`) and get only the data-plane role they need
   (Order: `Orders` contributor, Customer: `Customers` contributor, Query: database reader).
-- **Provisioned, not created at runtime**: the Cosmos database and the five containers from PLAN.md section 10
+- **Provisioned, not created at runtime**: the Cosmos database and the containers from PLAN.md section 10 (minus `OutboxMessages`, see ADR-005)
   are created by Bicep, so the pods run with `Cosmos__CreateResources=false`.
 - **Key Vault**: the Secrets Store CSI driver mounts secrets as files (`keyVault.enabled` in the chart); the
   Integration Service identity has `Key Vault Secrets User`. Nothing uses it until Sprint 7.
@@ -47,9 +47,10 @@ Customer Service --CustomerCreated/Updated---------------> customers-topic --/  
   (user-secrets / env var, never committed).
 - **Message contract**: JSON body; `MessageId` unique per publish, `Subject`/`eventType` = event type,
   `CorrelationId` = the request's `X-Correlation-Id` (generated if absent or malformed, echoed on every response).
-- **Known gap**: publishing is best-effort after the Cosmos write (a failed publish is logged, not surfaced). The
-  Transactional Outbox (Sprint 9) closes it; consumers must be idempotent (also Sprint 9), since delivery is
-  at-least-once.
+- **Outbox (Sprint 9)**: Order/Customer write their events into the entity document (`pendingEvents`) in the same
+  Cosmos write; a background relay publishes them (`MessageId` = event id) and then clears them. Delivery is
+  at-least-once, so the Integration Service records handled message ids in `ProcessedMessages` (15-day TTL) and
+  skips duplicates. See `docs/adr/ADR-005-outbox-and-idempotency.md`.
 
 ## Integration Service and ERP Mock (Sprint 7)
 

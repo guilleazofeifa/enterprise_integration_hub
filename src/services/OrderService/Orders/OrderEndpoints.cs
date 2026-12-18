@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using System.Net;
 using Hub.Common.Security;
+using Hub.Common;
 using Hub.Messaging;
+using Hub.Messaging.Outbox;
 using Hub.Messaging.Contracts;
 using Microsoft.Azure.Cosmos;
 
@@ -22,7 +24,7 @@ public static class OrderEndpoints
     }
 
     private static async Task<IResult> CreateAsync(
-        CreateOrderRequest request, IOrderRepository repository, IEventPublisher events, ILoggerFactory loggerFactory, CancellationToken ct)
+        CreateOrderRequest request, IOrderRepository repository, ICorrelationAccessor correlation, CancellationToken ct)
     {
         var errors = Validate(request.CustomerId, request.Amount);
         if (errors.Count > 0)
@@ -42,14 +44,14 @@ public static class OrderEndpoints
         Order created;
         try
         {
-            created = await repository.CreateAsync(order, ct);
+            // The event is stored in the same document write as the order: both commit or neither does.
+            created = await repository.CreateAsync(order, [OutboxEvent.Create(Topics.Orders, EventTypes.OrderCreated, correlation.Current, ToEvent(order), now)], ct);
         }
         catch (CosmosException e) when (e.StatusCode == HttpStatusCode.Conflict)
         {
             return Results.Conflict(new { error = "An order with this id already exists; retry." });
         }
 
-        await events.TryPublishAsync(loggerFactory.CreateLogger("Orders"), Topics.Orders, EventTypes.OrderCreated, ToEvent(created), ct);
         return Results.Created($"/orders/{created.Id}?customerId={created.CustomerId}", created);
     }
 
@@ -75,7 +77,7 @@ public static class OrderEndpoints
     }
 
     private static async Task<IResult> UpdateAsync(
-        string id, UpdateOrderRequest request, IOrderRepository repository, IEventPublisher events, ILoggerFactory loggerFactory, CancellationToken ct)
+        string id, UpdateOrderRequest request, IOrderRepository repository, ICorrelationAccessor correlation, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.CustomerId))
         {
@@ -105,14 +107,20 @@ public static class OrderEndpoints
             UpdatedAt = DateTimeOffset.UtcNow,
         };
 
-        var stored = await repository.ReplaceAsync(updated, ct);
-        if (stored is null)
+        Order? stored;
+        try
         {
-            return Results.NotFound();
+            stored = await repository.ReplaceAsync(
+                updated,
+                [OutboxEvent.Create(Topics.Orders, UpdateEventType(existing, updated), correlation.Current, ToEvent(updated), updated.UpdatedAt)],
+                ct);
+        }
+        catch (VersionConflictException)
+        {
+            return Results.Conflict(new { error = "The order was modified concurrently; reload and retry." });
         }
 
-        await events.TryPublishAsync(loggerFactory.CreateLogger("Orders"), Topics.Orders, UpdateEventType(existing, stored), ToEvent(stored), ct);
-        return Results.Ok(stored);
+        return stored is null ? Results.NotFound() : Results.Ok(stored);
     }
 
     private static OrderEvent ToEvent(Order order) =>

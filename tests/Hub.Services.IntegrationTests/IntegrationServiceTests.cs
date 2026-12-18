@@ -265,3 +265,125 @@ public sealed class ErpIntegrationHandlerTests : IDisposable
         Assert.Null(await GetFromErpAsync("ORD-1"));
     }
 }
+
+public class IdempotentIntegrationHandlerTests
+{
+    private sealed class CountingHandler : IIntegrationHandler
+    {
+        private int _calls;
+
+        public int Calls => _calls;
+
+        public bool Fail { get; set; }
+
+        /// <summary>When set, the handler waits here so a test can send a second copy while the first is in flight.</summary>
+        public TaskCompletionSource? Gate { get; set; }
+
+        public async Task HandleAsync(IntegrationMessage message, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _calls);
+            if (Gate is not null)
+            {
+                await Gate.Task;
+            }
+
+            if (Fail)
+            {
+                throw new TransientIntegrationException("erp down");
+            }
+        }
+    }
+
+    private static IntegrationMessage Message(string id) => new(id, "OrderCreated", "c", 1, BinaryData.FromString("{}"));
+
+    private static (IdempotentIntegrationHandler Handler, CountingHandler Inner, InMemoryProcessedMessageStore Store) Create()
+    {
+        var inner = new CountingHandler();
+        var store = new InMemoryProcessedMessageStore();
+        return (new IdempotentIntegrationHandler(inner, store, NullLogger<IdempotentIntegrationHandler>.Instance), inner, store);
+    }
+
+    [Fact]
+    public async Task ADuplicateMessageIdIsHandledOnce()
+    {
+        var (handler, inner, _) = Create();
+
+        await handler.HandleAsync(Message("m-1"), CancellationToken.None);
+        await handler.HandleAsync(Message("m-1"), CancellationToken.None);
+
+        Assert.Equal(1, inner.Calls);
+    }
+
+    [Fact]
+    public async Task DifferentMessagesAreAllHandled()
+    {
+        var (handler, inner, _) = Create();
+
+        await handler.HandleAsync(Message("m-1"), CancellationToken.None);
+        await handler.HandleAsync(Message("m-2"), CancellationToken.None);
+
+        Assert.Equal(2, inner.Calls);
+    }
+
+    [Fact]
+    public async Task AFailedMessageReleasesItsClaimSoTheRedeliveryIsHandled()
+    {
+        var (handler, inner, store) = Create();
+        inner.Fail = true;
+
+        await Assert.ThrowsAsync<TransientIntegrationException>(() => handler.HandleAsync(Message("m-1"), CancellationToken.None));
+
+        inner.Fail = false;
+        await handler.HandleAsync(Message("m-1"), CancellationToken.None);
+
+        Assert.Equal(2, inner.Calls);
+        Assert.Equal(ClaimResult.Completed, await store.TryClaimAsync("m-1", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ASimultaneousDuplicateDoesNotReachTheErpAndIsRetriedLater()
+    {
+        var (handler, inner, _) = Create();
+        inner.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = handler.HandleAsync(Message("m-1"), CancellationToken.None);
+
+        // Same id while the first is still being handled (second relay, or redelivery after a lock expiry).
+        await Assert.ThrowsAsync<TransientIntegrationException>(() => handler.HandleAsync(Message("m-1"), CancellationToken.None));
+        Assert.Equal(1, inner.Calls);
+
+        inner.Gate.SetResult();
+        await first;
+        await handler.HandleAsync(Message("m-1"), CancellationToken.None); // the retry now sees it completed and skips
+        Assert.Equal(1, inner.Calls);
+    }
+
+    [Fact]
+    public async Task OnlyOneOfManyConcurrentClaimsWins()
+    {
+        var store = new InMemoryProcessedMessageStore();
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => store.TryClaimAsync("m-1", CancellationToken.None)));
+
+        Assert.Equal(1, results.Count(r => r == ClaimResult.Claimed));
+        Assert.All(results.Where(r => r != ClaimResult.Claimed), r => Assert.Equal(ClaimResult.InProgress, r));
+    }
+
+    [Fact]
+    public async Task ReplayedOutboxEventsDoNotTouchTheErpTwice()
+    {
+        // The relay republishes with the same message id after a crash: the ERP must see one write.
+        using var erpMock = new WebApplicationFactory<ErpMockSvc::Program>();
+        var erp = new ErpClient(new SingleClientFactory(erpMock.CreateClient()), new ErpResilienceOptions());
+        var inner = new ErpIntegrationHandler(erp, NullLogger<ErpIntegrationHandler>.Instance);
+        var handler = new IdempotentIntegrationHandler(inner, new InMemoryProcessedMessageStore(), NullLogger<IdempotentIntegrationHandler>.Instance);
+        var body = BinaryData.FromObjectAsJson(new OrderEvent("ORD-1", "CUS-1", "Pending", 5m, DateTimeOffset.UnixEpoch), new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        var message = new IntegrationMessage("outbox-1", EventTypes.OrderCreated, "c", 1, body);
+
+        await handler.HandleAsync(message, CancellationToken.None);
+        await handler.HandleAsync(message, CancellationToken.None);
+
+        using var admin = erpMock.CreateClient();
+        var stored = await admin.GetFromJsonAsync<MockRecord>("/erp/orders/ORD-1");
+        Assert.Equal(1, stored!.Revision);
+    }
+}

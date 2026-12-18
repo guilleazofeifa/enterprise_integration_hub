@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text.Json.Nodes;
+using Hub.Messaging.Outbox;
 using Hub.Common.Persistence;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Options;
@@ -23,11 +25,16 @@ public sealed class CosmosOrderRepository : IOrderRepository
         _container = new Lazy<Task<Container>>(EnsureContainerAsync);
     }
 
-    public async Task<Order> CreateAsync(Order order, CancellationToken ct)
+    private static Order WithETag(Order order, string etag) => order with { ETag = etag };
+
+    /// <summary>The Cosmos container, shared with the outbox relay (<see cref="CosmosOutboxSource"/>).</summary>
+    public Task<Container> GetContainerAsync() => _container.Value;
+
+    public async Task<Order> CreateAsync(Order order, IReadOnlyList<OutboxEvent> events, CancellationToken ct)
     {
         var container = await _container.Value;
-        var response = await container.CreateItemAsync(order, new PartitionKey(order.CustomerId), cancellationToken: ct);
-        return response.Resource;
+        await container.CreateItemAsync(OutboxDocuments.NewDocument(order, events), new PartitionKey(order.CustomerId), cancellationToken: ct);
+        return OutboxDocuments.WithCreatedETag(order, WithETag);
     }
 
     public async Task<Order?> GetAsync(string customerId, string id, CancellationToken ct)
@@ -35,8 +42,8 @@ public sealed class CosmosOrderRepository : IOrderRepository
         var container = await _container.Value;
         try
         {
-            var response = await container.ReadItemAsync<Order>(id, new PartitionKey(customerId), cancellationToken: ct);
-            return response.Resource;
+            var response = await container.ReadItemAsync<JsonObject>(id, new PartitionKey(customerId), cancellationToken: ct);
+            return OutboxDocuments.FromDocument<Order>(response.Resource, WithETag);
         }
         catch (CosmosException e) when (e.StatusCode == HttpStatusCode.NotFound)
         {
@@ -52,27 +59,21 @@ public sealed class CosmosOrderRepository : IOrderRepository
         var options = new QueryRequestOptions { PartitionKey = new PartitionKey(customerId) };
 
         var results = new List<Order>();
-        using var iterator = container.GetItemQueryIterator<Order>(query, requestOptions: options);
+        using var iterator = container.GetItemQueryIterator<JsonObject>(query, requestOptions: options);
         while (iterator.HasMoreResults)
         {
-            results.AddRange(await iterator.ReadNextAsync(ct));
+            results.AddRange((await iterator.ReadNextAsync(ct)).Select(d => OutboxDocuments.FromDocument<Order>(d, WithETag)));
         }
 
         return results;
     }
 
-    public async Task<Order?> ReplaceAsync(Order order, CancellationToken ct)
+    /// <summary><paramref name="order"/>.ETag is the version the caller read; a concurrent update raises <see cref="VersionConflictException"/>.</summary>
+    public async Task<Order?> ReplaceAsync(Order order, IReadOnlyList<OutboxEvent> events, CancellationToken ct)
     {
         var container = await _container.Value;
-        try
-        {
-            var response = await container.ReplaceItemAsync(order, order.Id, new PartitionKey(order.CustomerId), cancellationToken: ct);
-            return response.Resource;
-        }
-        catch (CosmosException e) when (e.StatusCode == HttpStatusCode.NotFound)
-        {
-            return null;
-        }
+        return await OutboxDocuments.ReplaceAsync(
+            container, order.Id, new PartitionKey(order.CustomerId), order, order.ETag, events, WithETag, ct);
     }
 
     private async Task<Container> EnsureContainerAsync()

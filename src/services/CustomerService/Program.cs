@@ -4,6 +4,7 @@ using Hub.Common.Persistence;
 using Hub.Common;
 using Hub.Common.Security;
 using Hub.Messaging;
+using Hub.Messaging.Outbox;
 using CustomerService.Customers;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -11,7 +12,9 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHubSecurity(builder.Configuration);
 builder.Services.AddHubCosmos(builder.Configuration);
 builder.Services.AddHubMessaging(builder.Configuration);
-builder.Services.AddSingleton<ICustomerRepository, CosmosCustomerRepository>();
+builder.Services.AddSingleton<CosmosCustomerRepository>();
+builder.Services.AddSingleton<ICustomerRepository>(sp => sp.GetRequiredService<CosmosCustomerRepository>());
+builder.Services.AddHubOutboxRelay<CosmosCustomerRepository>(builder.Configuration, repository => repository.GetContainerAsync(), "id");
 builder.Services.AddCors(o => o.AddPolicy("dev-spa", p => p
     .WithOrigins("http://localhost:4200")
     .AllowAnyHeader()
