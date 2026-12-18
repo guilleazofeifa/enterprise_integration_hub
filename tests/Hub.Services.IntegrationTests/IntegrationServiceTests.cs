@@ -36,7 +36,7 @@ public class ErpClientTests
     {
         var handler = new StubHandler(respond);
         var http = new HttpClient(handler) { BaseAddress = new Uri(baseUrl) };
-        return (new ErpClient(new SingleClientFactory(http)), handler);
+        return (new ErpClient(new SingleClientFactory(http), new ErpResilienceOptions()), handler);
     }
 
     private static readonly ErpOrderRequest Request = new("CUS-1", "Pending", 10m, DateTimeOffset.UnixEpoch);
@@ -138,7 +138,7 @@ public sealed class ErpIntegrationHandlerTests : IDisposable
     public void Dispose() => _erpMock.Dispose();
 
     private ErpIntegrationHandler CreateHandler() =>
-        new(new ErpClient(new SingleClientFactory(_erpMock.CreateClient())), NullLogger<ErpIntegrationHandler>.Instance);
+        new(new ErpClient(new SingleClientFactory(_erpMock.CreateClient()), new ErpResilienceOptions()), NullLogger<ErpIntegrationHandler>.Instance);
 
     private static IntegrationMessage Message(string eventType, object? body, string id = "m-1") =>
         new(id, eventType, "corr-1", 1, BinaryData.FromObjectAsJson(body, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));

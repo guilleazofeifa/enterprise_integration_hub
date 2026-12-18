@@ -72,7 +72,7 @@ integration-queue --> Integration Service --PUT /erp/orders/{id}  (X-Correlation
   `Faults` configuration section sets the initial value). It has no authentication: keep it ClusterIP-only and out of production.
 - **Configuration**: `Erp:BaseUrl` selects the ERP adapter; without it the Integration Service only logs events.
   Locally the development settings point at the mock on `http://localhost:5049`.
-- **Sprint 8** attaches retry with exponential backoff and a circuit breaker to the named `erp` HttpClient.
+- **Resilience (Sprint 8)**: the `erp` HttpClient has retry with exponential backoff (1, 2, 4, 8, 16s + jitter) for 5xx/408/429/network errors, a circuit breaker (50% failures over 30s, open 30s) and a 10s attempt timeout. While the circuit is open the consumer pauses and holds messages instead of abandoning them, so an ERP outage does not burn delivery attempts; after the pause handlers probe one at a time until the ERP answers. Settings are validated at startup; lock renewal and client timeout are derived from them. Tune under `Erp:Resilience`; see `docs/adr/ADR-004-erp-resilience-pipeline.md`. To try it: `PUT /erp/_faults {"failureRate":1}` on the mock, then back to 0.
 - The reasoning behind the retry/dead-letter rules and the ordering guard is in `docs/adr/ADR-003-integration-reliability-rules.md`.
 
 ## Deploy (dev)
