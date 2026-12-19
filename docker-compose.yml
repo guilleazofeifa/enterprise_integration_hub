@@ -1,0 +1,117 @@
+# The whole hub on your machine: the same images CI builds, plus local stand-ins for the Azure services.
+#
+#   docker compose up --build -d          start everything (first run builds the images and pulls the emulators)
+#   docker compose ps                     who is up and healthy
+#   docker compose logs -f integration-service
+#   docker compose down                   stop (add -v to also forget the Cosmos and SQL data)
+#
+# Stand-ins:  Cosmos DB emulator (vnext), Service Bus emulator (+ SQL Edge, which it needs), ERP mock, Aspire dashboard (traces, metrics, logs).
+# Not here:   Entra ID (the APIs validate real tokens from your tenant), APIM, Key Vault, Application Insights, Logic Apps, Functions.
+name: hub
+
+x-service: &service
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  environment: &env
+    ASPNETCORE_ENVIRONMENT: Production
+    # Real Entra tenant and API: tokens come from your tenant. These are identifiers, not secrets.
+    EntraId__TenantId: ${ENTRA_TENANT_ID:-a8488db2-1a5b-405e-9119-e0316128b224}
+    EntraId__Audience: ${ENTRA_API_AUDIENCE:-8ea7d8b2-a2f9-45ac-b57a-aa66171a2b95}
+    # Emulator connection strings (public, well-known values: they only work against the emulators).
+    Cosmos__ConnectionString: AccountEndpoint=http://cosmos:8081/;AccountKey=C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==
+    Cosmos__Database: hub
+    Cosmos__CreateResources: "true"
+    ServiceBus__ConnectionString: Endpoint=sb://servicebus;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+    # Traces, metrics and logs to the Aspire dashboard: http://localhost:18888
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
+  healthcheck:
+    # The runtime image has no curl: a tiny HTTP request over bash's /dev/tcp.
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health/ready HTTP/1.0\\r\\nHost: x\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200'"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+    start_period: 5s
+
+services:
+  # ------------------------------------------------------------------ the hub
+  order-service:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/Dockerfile, args: { PROJECT: src/services/OrderService } }
+    image: hub/order-service:local
+    ports: ["8101:8080"]
+    depends_on: { cosmos: { condition: service_healthy }, servicebus: { condition: service_started } }
+
+  customer-service:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/Dockerfile, args: { PROJECT: src/services/CustomerService } }
+    image: hub/customer-service:local
+    ports: ["8102:8080"]
+    depends_on: { cosmos: { condition: service_healthy }, servicebus: { condition: service_started } }
+
+  query-service:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/Dockerfile, args: { PROJECT: src/services/QueryService } }
+    image: hub/query-service:local
+    ports: ["8103:8080"]
+    depends_on: { cosmos: { condition: service_healthy } }
+
+  integration-service:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/Dockerfile, args: { PROJECT: src/services/IntegrationService } }
+    image: hub/integration-service:local
+    ports: ["8104:8080"]
+    environment:
+      <<: *env
+      Erp__BaseUrl: http://erp-mock:8080
+    depends_on:
+      cosmos: { condition: service_healthy }
+      servicebus: { condition: service_started }
+      erp-mock: { condition: service_healthy }
+
+  erp-mock:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/Dockerfile, args: { PROJECT: src/mocks/ErpMock } }
+    image: hub/erp-mock:local
+    ports: ["8105:8080"]   # PUT /erp/_faults to inject failures
+
+  # ------------------------------------------------------------------ stand-ins for Azure services
+  cosmos:
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+    ports: ["8081:8081", "1234:1234"]   # 8081 data (plain HTTP), 1234 the Data Explorer in your browser
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  servicebus:
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    # Different host ports than a standalone emulator you may already run (5672 / 5300).
+    ports: ["5673:5672", "5301:5300"]
+    volumes: ["./infra/docker/servicebus-emulator.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro"]
+    environment:
+      ACCEPT_EULA: "Y"
+      SQL_SERVER: sql
+      MSSQL_SA_PASSWORD: ${SQL_PASSWORD:-Hub-Local-Passw0rd!}
+      EMULATOR_HTTP_PORT: "5300"
+    depends_on: { sql: { condition: service_started } }
+
+  sql:
+    # Only the Service Bus emulator uses it. Azure SQL Edge is retired by Microsoft but works here; SQL Server 2022 is the drop-in replacement.
+    image: mcr.microsoft.com/azure-sql-edge:latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${SQL_PASSWORD:-Hub-Local-Passw0rd!}
+    volumes: ["sql-data:/var/opt/mssql"]
+
+  dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:latest
+    ports: ["18888:18888"]   # open http://localhost:18888
+    environment:
+      DASHBOARD__FRONTEND__AUTHMODE: Unsecured
+      DASHBOARD__OTLP__AUTHMODE: Unsecured
+
+volumes:
+  sql-data:

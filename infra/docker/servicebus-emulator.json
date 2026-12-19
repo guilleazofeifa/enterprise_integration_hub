@@ -1,0 +1,48 @@
+{
+  "UserConfig": {
+    "Namespaces": [
+      {
+        "Name": "sbemulatorns",
+        "Queues": [
+          {
+            "Name": "integration-queue",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": true,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT1M",
+              "MaxDeliveryCount": 5,
+              "RequiresDuplicateDetection": true,
+              "DuplicateDetectionHistoryTimeWindow": "PT5M"
+            }
+          },
+          {
+            "Name": "retry-queue",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": true,
+              "DefaultMessageTimeToLive": "PT1H",
+              "LockDuration": "PT1M",
+              "MaxDeliveryCount": 5
+            }
+          }
+        ],
+        "Topics": [
+          {
+            "Name": "orders-topic",
+            "Properties": { "DefaultMessageTimeToLive": "PT1H", "RequiresDuplicateDetection": true, "DuplicateDetectionHistoryTimeWindow": "PT5M" },
+            "Subscriptions": [
+              { "Name": "integration", "Properties": { "ForwardTo": "integration-queue", "MaxDeliveryCount": 10 } }
+            ]
+          },
+          {
+            "Name": "customers-topic",
+            "Properties": { "DefaultMessageTimeToLive": "PT1H", "RequiresDuplicateDetection": true, "DuplicateDetectionHistoryTimeWindow": "PT5M" },
+            "Subscriptions": [
+              { "Name": "integration", "Properties": { "ForwardTo": "integration-queue", "MaxDeliveryCount": 10 } }
+            ]
+          }
+        ]
+      }
+    ],
+    "Logging": { "Type": "File" }
+  }
+}
