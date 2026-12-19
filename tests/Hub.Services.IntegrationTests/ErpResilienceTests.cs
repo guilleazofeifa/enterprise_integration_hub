@@ -459,7 +459,7 @@ public class ResilientMessageProcessorTests
     [Fact]
     public async Task PausesTheWholeServiceNotJustOneMessage()
     {
-        var circuitOpened = new TaskCompletionSource();
+        var circuitOpened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new FakeHandler(call =>
         {
             if (call != 1)
@@ -474,6 +474,13 @@ public class ResilientMessageProcessorTests
 
         var first = processor.ProcessAsync(Message, CancellationToken.None);
         await circuitOpened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The handler signals BEFORE it throws; the processor pauses the gate right after. Wait for that instead of assuming it already happened.
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (!gate.IsPaused && DateTime.UtcNow < until)
+        {
+            await Task.Delay(5);
+        }
 
         // Anything else that wants to call the ERP now has to wait at the gate, and the held message is still in flight.
         Assert.True(gate.IsPaused);

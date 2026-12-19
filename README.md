@@ -7,6 +7,7 @@ Service Bus to an ERP with retries, a circuit breaker and idempotency, and obser
 - **Honest status:** [`docs/architecture-review.md`](docs/architecture-review.md): what is tested, what is only built, what is missing
 - **Operations:** [`infra/README.md`](infra/README.md) (deploy, messaging, Logic Apps, observability, monitoring)
 - **Performance:** [`docs/performance.md`](docs/performance.md) (k6 scripts in `tests/performance`)
+- **CI/CD y Docker:** [`docs/ci-cd.md`](docs/ci-cd.md) (GitHub Actions: build, tests, imágenes y publicación en GHCR)
 
 ## Repository map
 | Path | Contents |

@@ -27,7 +27,7 @@ public partial class DocumentationTests
         throw new InvalidOperationException("Repository root not found.");
     }
 
-    public static TheoryData<string> Documents => new() { "README.md", "docs/architecture.md", "docs/architecture-review.md", "docs/performance.md" };
+    public static TheoryData<string> Documents => new() { "README.md", "docs/architecture.md", "docs/architecture-review.md", "docs/performance.md", "docs/ci-cd.md" };
 
     [Theory]
     [MemberData(nameof(Documents))]
@@ -72,4 +72,67 @@ public partial class DocumentationTests
 
     [GeneratedRegex(@"^\| (\d{3}) \|", RegexOptions.Multiline)]
     private static partial Regex AdrRow();
+}
+
+public class CiWorkflowTests
+{
+    private static string Root => DocumentationTestsRoot.Value.Value;
+
+    [Fact]
+    public void EveryServiceWithAHelmReleaseIsBuiltAndPublishedByTheWorkflow()
+    {
+        var workflow = File.ReadAllText(Path.Combine(Root, ".github", "workflows", "ci.yml"));
+        var services = Directory.EnumerateFiles(Path.Combine(Root, "infra", "helm", "values"), "*-service.yaml").Select(f => Path.GetFileNameWithoutExtension(f)).ToList();
+
+        Assert.NotEmpty(services);
+        foreach (var service in services)
+        {
+            // Once in the `images` matrix and once in `publish`.
+            Assert.Equal(2, System.Text.RegularExpressions.Regex.Count(workflow, $"name: {service},"));
+        }
+    }
+
+    [Fact]
+    public void EveryMatrixProjectExists()
+    {
+        var workflow = File.ReadAllText(Path.Combine(Root, ".github", "workflows", "ci.yml"));
+        var projects = System.Text.RegularExpressions.Regex.Matches(workflow, @"project: (src/[\w/]+) }").Select(m => m.Groups[1].Value).Distinct().ToList();
+
+        Assert.NotEmpty(projects);
+        Assert.All(projects, p => Assert.True(Directory.GetFiles(Path.Combine(Root, p.Replace('/', Path.DirectorySeparatorChar)), "*.csproj").Length == 1, p));
+    }
+
+    [Fact]
+    public void OnlyThePublishJobMayWritePackagesAndOnlyOnPushes()
+    {
+        var workflow = File.ReadAllText(Path.Combine(Root, ".github", "workflows", "ci.yml"));
+
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Count(workflow, "packages: write"));
+        Assert.Contains("if: github.event_name == 'push'", workflow, StringComparison.Ordinal);
+        Assert.Contains("permissions:\n  contents: read", workflow.Replace("\r\n", "\n"), StringComparison.Ordinal); // read-only by default
+    }
+}
+
+internal static class DocumentationTestsRoot
+{
+    public static readonly Lazy<string> Value = new(() => Find());
+
+    private static string Find([System.Runtime.CompilerServices.CallerFilePath] string sourceFile = "")
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Path.GetDirectoryName(sourceFile)! })
+        {
+            var dir = new DirectoryInfo(start);
+            while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "EnterpriseIntegrationHub.slnx")))
+            {
+                dir = dir.Parent;
+            }
+
+            if (dir is not null)
+            {
+                return dir.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("Repository root not found.");
+    }
 }

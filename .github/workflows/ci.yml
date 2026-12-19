@@ -1,0 +1,198 @@
+# CI/CD for the Enterprise Integration Hub (PLAN.md section 20).
+#
+#   pull request  ->  build, test, scan, validate infra, build every image and smoke-test it (nothing is published)
+#   push to develop / master  ->  the same, then publish the images to GitHub Container Registry
+#
+# Nothing here talks to Azure: the services are tested in memory and the images are checked as containers.
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, master]
+  push:
+    branches: [develop, master]
+  workflow_dispatch:
+
+# A new push to the same pull request cancels the run that is still going; pushes to develop/master always finish.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  # ---------------------------------------------------------------------------------------------------------------------
+  # Build and test. Warnings are errors (Directory.Build.props), so the build is also the static analysis.
+  dotnet:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Build
+        run: dotnet build EnterpriseIntegrationHub.slnx -c Release
+
+      - name: Test
+        run: |
+          for project in Hub.Common.Tests Hub.Messaging.Tests Hub.Services.IntegrationTests; do
+            dotnet test tests/$project -c Release --no-build --logger "trx;LogFileName=$project.trx" --results-directory test-results
+          done
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: test-results
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------------------------------------------------
+  # Security scan of NuGet dependencies, including transitive ones. `dotnet list` exits 0 even when it finds something, so the
+  # output is checked.
+  dependencies:
+    name: Vulnerable packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Scan
+        run: |
+          dotnet list EnterpriseIntegrationHub.slnx package --vulnerable --include-transitive | tee scan.txt
+          if grep -q "has the following vulnerable packages" scan.txt; then
+            echo "::error::Vulnerable NuGet packages found (see the log)."
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------------------------------------------------------------
+  # Infrastructure that cannot be tested by running it: the Helm chart must render for every service and the Bicep must compile.
+  infra:
+    name: Validate Helm and Bicep
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Helm lint and template (every service)
+        run: |
+          for service in order-service customer-service query-service integration-service; do
+            args=(-f infra/helm/values/dev.yaml -f "infra/helm/values/$service.yaml"
+              --set serviceAccount.clientId=x --set global.imageRegistry=registry.example
+              --set global.cosmosEndpoint=https://cosmos.example --set global.serviceBusNamespace=sb.example
+              --set global.tenantId=00000000-0000-0000-0000-000000000000 --set global.audience=api://ci)
+            helm lint infra/helm/hub-service "${args[@]}"
+            helm template "$service" infra/helm/hub-service "${args[@]}" > /dev/null
+          done
+
+      - name: Bicep build
+        run: |
+          az bicep install
+          for file in infra/aks/main.bicep infra/aks/monitoring.bicep infra/aks/logic-apps.bicep infra/aks/apim-backend.bicep; do
+            az bicep build --file "$file" --stdout > /dev/null
+          done
+
+  # ---------------------------------------------------------------------------------------------------------------------
+  # One image per service, built with the same Dockerfile as production, then started and probed. Pull requests only build and
+  # test; pushes to develop/master also publish (job `publish` below).
+  images:
+    name: Image ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: order-service, project: src/services/OrderService }
+          - { name: customer-service, project: src/services/CustomerService }
+          - { name: query-service, project: src/services/QueryService }
+          - { name: integration-service, project: src/services/IntegrationService }
+          - { name: erp-mock, project: src/mocks/ErpMock }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/Dockerfile
+          build-args: PROJECT=${{ matrix.project }}
+          load: true
+          tags: hub/${{ matrix.name }}:ci
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
+
+      - name: Smoke test (starts non-root, read-only, answers the probes)
+        run: infra/docker/smoke.sh hub/${{ matrix.name }}:ci
+
+  # ---------------------------------------------------------------------------------------------------------------------
+  # CD for Docker: publish the images that just passed. Only for pushes to develop/master, and only when everything above is green.
+  # develop -> :develop and :sha-<commit>;  master -> :latest and :sha-<commit>.
+  publish:
+    name: Publish ${{ matrix.name }}
+    if: github.event_name == 'push'
+    needs: [dotnet, dependencies, infra, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: order-service, project: src/services/OrderService }
+          - { name: customer-service, project: src/services/CustomerService }
+          - { name: query-service, project: src/services/QueryService }
+          - { name: integration-service, project: src/services/IntegrationService }
+          - { name: erp-mock, project: src/mocks/ErpMock }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
+            type=raw,value=develop,enable=${{ github.ref == 'refs/heads/develop' }}
+            type=sha,prefix=sha-,format=short
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/Dockerfile
+          build-args: PROJECT=${{ matrix.project }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}

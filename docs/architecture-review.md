@@ -27,7 +27,7 @@ Legend: **Tested** = automated tests run in this repository. **Built** = impleme
 | 17 | Logic Apps | Built | Workflow JSON and Bicep; drift tests against the C# events. Never run in Azure; the Office 365 connection needs manual authorization. |
 | 18 | Distributed observability | Built | OpenTelemetry, custom metrics, in-process tests. Not verified against a real Application Insights or collector. |
 | 19 | Dashboards | Built | Three Grafana dashboards and four alerts; KQL checked statically only. CRM and Inventory panels have no data (no such clients). |
-| 20 | **CI/CD automated** | **Missing** | `pipelines/` is empty. Nothing builds, tests, scans or deploys automatically. See PLAN.md section 20. |
+| 20 | CI/CD automated | Built (CI and image publish) | `.github/workflows/ci.yml`: build, tests, vulnerable-package scan, Helm/Bicep checks, image build + smoke test, publish to GHCR on merge. Not yet run on GitHub; deploying to AKS is not automated. See `docs/ci-cd.md`. |
 | 21 | Architecture documented | Done here | `docs/architecture.md`, 10 ADRs, `infra/README.md`, `docs/performance.md`. |
 
 ## Verdict
