@@ -1189,6 +1189,24 @@ Cada entorno se despliega con `helm upgrade --install` sobre AKS.
 
 ---
 
+## After Sprint 15: first deployment (paused)
+
+The 15 sprints are built and merged. Before Azure, the system was proven in Docker: CI/CD with GitHub Actions and GHCR (`docs/ci-cd.md`), and `docker-compose.yml` with the Cosmos and Service Bus emulators (`docs/docker.md`). A full run with a real Entra token was verified: create customer and order, outbox, topic forwarded to the queue, Integration Service, ERP mock, read from Query.
+
+**Status: paused by decision.** The first Azure attempt failed for three reasons (a missing resource provider, four invented role GUIDs, and no regular Cosmos access in East US). The GUIDs are fixed and guarded by `RoleDefinitionTests`. The partial resources and the resource group were deleted, so nothing exists in Azure now.
+
+Resume in this order, asking for approval before each step that changes Azure:
+
+1. Create resource group `enterprise_integration_hub` in **East US 2** (East US has no regular Cosmos access for this subscription).
+2. `what-if` of `infra/aks/main.bicep` with `environment=dev`, `namePrefix=hub`, `kubernetesNamespace=hub`, `nodeVmSize=Standard_D2ds_v4`, `nodeMinCount=1`, `nodeMaxCount=2` (quota is 4 regional vCPUs; re-check the VM size in East US 2) and `clusterAdminPrincipalId` set to your own object id.
+3. Real deployment, only after the `what-if` result is approved.
+4. Build and push the images to ACR, Helm install on AKS, APIM, smoke test and k6.
+5. Then Logic Apps, monitoring (Azure Monitor and Grafana) and the Functions.
+
+Known gaps: Azure Functions images are not built in CI or compose; images are not scanned; the Helm chart expects `<registry>/hub/<service>` while GHCR paths differ (`--set image.repository`); dead-letter replay (Triggered Retry) does not exist; no automated tests against the emulators; Aspire dashboard traces were never inspected.
+
+---
+
 # 22. Success Criteria
 
 ✅ OAuth 2.0 funcionando
