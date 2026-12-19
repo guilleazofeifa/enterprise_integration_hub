@@ -8,6 +8,7 @@ Service Bus to an ERP with retries, a circuit breaker and idempotency, and obser
 - **Operations:** [`infra/README.md`](infra/README.md) (deploy, messaging, Logic Apps, observability, monitoring)
 - **Performance:** [`docs/performance.md`](docs/performance.md) (k6 scripts in `tests/performance`)
 - **CI/CD y Docker:** [`docs/ci-cd.md`](docs/ci-cd.md) (GitHub Actions: build, tests, imágenes y publicación en GHCR)
+- **Todo en Docker:** [`docs/docker.md`](docs/docker.md) (`docker compose up --build -d`: servicios, emuladores de Cosmos y Service Bus, ERP mock y dashboard de trazas)
 
 ## Repository map
 | Path | Contents |

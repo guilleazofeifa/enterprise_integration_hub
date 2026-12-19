@@ -27,7 +27,7 @@ public partial class DocumentationTests
         throw new InvalidOperationException("Repository root not found.");
     }
 
-    public static TheoryData<string> Documents => new() { "README.md", "docs/architecture.md", "docs/architecture-review.md", "docs/performance.md", "docs/ci-cd.md" };
+    public static TheoryData<string> Documents => new() { "README.md", "docs/architecture.md", "docs/architecture-review.md", "docs/performance.md", "docs/ci-cd.md", "docs/docker.md" };
 
     [Theory]
     [MemberData(nameof(Documents))]
