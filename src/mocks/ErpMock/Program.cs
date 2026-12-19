@@ -1,8 +1,11 @@
 using ErpMock.Erp;
+using Hub.Common.Cors;
 using Hub.Common.Observability;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHubObservability(builder.Configuration, "erp-mock");
+// The web app's ERP panel reads and sets the fault injection from the browser (no auth here: the mock is dev-only).
+builder.AddHubCors("GET", "PUT");
 
 builder.Services.AddSingleton<ErpStore>();
 builder.Services.AddHttpClient();
@@ -21,6 +24,8 @@ builder.Services.AddSingleton(sp =>
 });
 
 var app = builder.Build();
+
+app.UseHubCors();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapGet("/health/live", () => Results.Ok(new { status = "ok" }));

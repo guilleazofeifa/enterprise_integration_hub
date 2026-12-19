@@ -27,6 +27,15 @@ The connection strings are passed as environment variables (`Cosmos__ConnectionS
 `OTEL_EXPORTER_OTLP_ENDPOINT`): the double underscore is how .NET maps an environment variable onto `Cosmos:ConnectionString`. This is the same
 mechanism Helm uses in Kubernetes. The keys in the file are the public emulator keys and only work against the emulators.
 
+## Calling the APIs from a browser (CORS)
+A web app on another origin can only call an API if the API says so. The Order, Customer and Query services and the ERP mock read the allowed
+origins from `Cors:AllowedOrigins` (environment `Cors__AllowedOrigins__0`, `__1`, ...). Nothing configured means CORS is off, except in
+Development, where the Angular dev server `http://localhost:4200` is allowed. The compose services run as Production, so the file sets
+`Cors__AllowedOrigins__0` to `http://localhost:4200`; use `WEB_ORIGIN=https://other.host docker compose up -d` to serve the web app from
+somewhere else. Values must be bare origins (`scheme://host[:port]`): `*` and URLs with a path stop the service at startup.
+Each service lists only the methods it serves, and CORS runs before authentication, so a preflight (which carries no token) is not answered `401`.
+In Azure the browser goes through APIM, which has its own CORS policy (`infra/apim/policies/api-policy.xml`).
+
 ## Try it
 Services are protected by real Entra tokens (tenant and API ids are in the compose file and can be overridden with `ENTRA_TENANT_ID` and
 `ENTRA_API_AUDIENCE`), so without a token every API answers `401`. Everything behind the API can be exercised without one by publishing an event

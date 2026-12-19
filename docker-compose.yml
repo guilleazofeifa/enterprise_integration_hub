@@ -25,6 +25,9 @@ x-service: &service
     ServiceBus__ConnectionString: Endpoint=sb://servicebus;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
     # Traces, metrics and logs to the Aspire dashboard: http://localhost:18888
     OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
+    # Browsers may call the APIs from the web app (enterprise-integration-hub-web, `npm start`). These run as Production,
+    # where CORS is off unless an origin is listed; set WEB_ORIGIN to serve the web app from another address.
+    Cors__AllowedOrigins__0: ${WEB_ORIGIN:-http://localhost:4200}
   healthcheck:
     # The runtime image has no curl: a tiny HTTP request over bash's /dev/tcp.
     test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health/ready HTTP/1.0\\r\\nHost: x\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200'"]

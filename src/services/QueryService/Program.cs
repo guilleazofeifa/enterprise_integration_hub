@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Hub.Common;
+using Hub.Common.Cors;
 using Hub.Common.Health;
 using Hub.Common.Persistence;
 using Hub.Common.Observability;
@@ -12,17 +13,11 @@ builder.Services.AddHubObservability(builder.Configuration, "query-service");
 builder.Services.AddHubSecurity(builder.Configuration);
 builder.Services.AddHubCosmos(builder.Configuration);
 builder.Services.AddSingleton<IQueryRepository, CosmosQueryRepository>();
-builder.Services.AddCors(o => o.AddPolicy("dev-spa", p => p
-    .WithOrigins("http://localhost:4200")
-    .AllowAnyHeader()
-    .WithMethods("GET")));
+builder.AddHubCors("GET");
 
 var app = builder.Build();
 
-if (app.Environment.IsDevelopment())
-{
-    app.UseCors("dev-spa");
-}
+app.UseHubCors();
 
 app.UseHubCorrelation();
 app.UseAuthentication();

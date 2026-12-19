@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Hub.Common.Cors;
 using Hub.Common.Health;
 using Hub.Common.Persistence;
 using Hub.Common.Observability;
@@ -17,17 +18,11 @@ builder.Services.AddHubMessaging(builder.Configuration);
 builder.Services.AddSingleton<CosmosCustomerRepository>();
 builder.Services.AddSingleton<ICustomerRepository>(sp => sp.GetRequiredService<CosmosCustomerRepository>());
 builder.Services.AddHubOutboxRelay<CosmosCustomerRepository>(builder.Configuration, repository => repository.GetContainerAsync(), "id");
-builder.Services.AddCors(o => o.AddPolicy("dev-spa", p => p
-    .WithOrigins("http://localhost:4200")
-    .AllowAnyHeader()
-    .WithMethods("GET", "POST", "PUT")));
+builder.AddHubCors("GET", "POST", "PUT");
 
 var app = builder.Build();
 
-if (app.Environment.IsDevelopment())
-{
-    app.UseCors("dev-spa");
-}
+app.UseHubCors();
 
 app.UseHubCorrelation();
 app.UseAuthentication();
